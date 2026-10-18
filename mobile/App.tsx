@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -10,45 +10,22 @@ import {
   SafeAreaView,
   ScrollView,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import {
+  mobileApi,
+  setApiBaseUrl,
+  getApiBaseUrl,
+  Cashier,
+  Shop,
+  MobileProduct,
+  ShiftData,
+  CompletedSale,
+  SyncPendingSale,
+} from './src/services/api';
 
-type Product = {
-  id: string;
-  name: string;
-  sku: string;
-  category: string;
-  sellingPriceMinor: number;
-  stock: number;
-};
-
-type CartItem = {
-  product: Product;
-  quantity: number;
-};
-
-type Shift = {
-  id: string;
-  openedAt: string;
-  openingFloatMinor: number;
-  cashSalesMinor: number;
-  salesCount: number;
-  cashierName: string;
-};
-
-type CompletedSale = {
-  receiptNumber: string;
-  soldAt: string;
-  totalMinor: number;
-  paidMinor: number;
-  changeMinor: number;
-  paymentMethod: 'cash' | 'mobile_money';
-  reference?: string;
-  items: CartItem[];
-  cashierName: string;
-};
-
-const initialProducts: Product[] = [
+const fallbackProducts: MobileProduct[] = [
   { id: '1', name: 'Milk 500ml', sku: 'MILK-500', category: 'Groceries', sellingPriceMinor: 9000, stock: 84 },
   { id: '2', name: 'Bread Loaf 800g', sku: 'BREAD-800', category: 'Groceries', sellingPriceMinor: 7000, stock: 45 },
   { id: '3', name: 'Sugar 1kg', sku: 'SUGAR-1K', category: 'Groceries', sellingPriceMinor: 16500, stock: 62 },
@@ -61,19 +38,46 @@ const initialProducts: Product[] = [
   { id: '10', name: 'Maize Flour 2kg', sku: 'FLOUR-2K', category: 'Groceries', sellingPriceMinor: 16000, stock: 77 },
 ];
 
+const fallbackCashiers: Cashier[] = [
+  { id: 'u-cashier-1', fullName: 'Cashier One', role: 'cashier' },
+  { id: 'u-cashier-2', fullName: 'Cashier Two', role: 'cashier' },
+];
+
+const fallbackShops: Shop[] = [
+  { id: 's-cbd', name: 'Demo CBD Shop' },
+  { id: 's-westlands', name: 'Demo Westlands Shop' },
+];
+
+type CartItem = {
+  product: MobileProduct;
+  quantity: number;
+};
+
 function formatKES(minor: number): string {
   return `KES ${(minor / 100).toLocaleString('en-KE', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
 export default function App() {
-  // Cashier State
-  const [cashierLoggedIn, setCashierLoggedIn] = useState(false);
-  const [cashierName, setCashierName] = useState('Cashier One');
-  const [enteredPin, setEnteredPin] = useState('');
+  // Connectivity & Server state
+  const [isOnline, setIsOnline] = useState(false);
+  const [isCheckingConnection, setIsCheckingConnection] = useState(false);
+  const [apiUrl, setApiUrl] = useState(getApiBaseUrl());
+  const [settingsModalVisible, setSettingsModalVisible] = useState(false);
+  const [pendingSyncSales, setPendingSyncSales] = useState<SyncPendingSale[]>([]);
+  const [isSyncing, setIsSyncing] = useState(false);
 
-  // Shift & Till State
-  const [currentShift, setCurrentShift] = useState<Shift | null>({
-    id: 'shift-1',
+  // Cashier & Shop state
+  const [cashiers, setCashiers] = useState<Cashier[]>(fallbackCashiers);
+  const [selectedCashier, setSelectedCashier] = useState<Cashier>(fallbackCashiers[0]);
+  const [cashierLoggedIn, setCashierLoggedIn] = useState(false);
+  const [enteredPin, setEnteredPin] = useState('');
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [shops, setShops] = useState<Shop[]>(fallbackShops);
+  const [currentShop, setCurrentShop] = useState<Shop>(fallbackShops[0]);
+
+  // Shift & Register state
+  const [currentShift, setCurrentShift] = useState<ShiftData | null>({
+    id: 'shift-local-1',
     openedAt: new Date().toISOString(),
     openingFloatMinor: 500000,
     cashSalesMinor: 0,
@@ -85,13 +89,13 @@ export default function App() {
   const [openingFloatInput, setOpeningFloatInput] = useState('5000');
   const [countedCashInput, setCountedCashInput] = useState('');
 
-  // Register Products & Cart State
-  const [products, setProducts] = useState<Product[]>(initialProducts);
+  // Products & Cart State
+  const [products, setProducts] = useState<MobileProduct[]>(fallbackProducts);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
 
-  // Checkout & Tender State
+  // Checkout & Settlement
   const [cartModalVisible, setCartModalVisible] = useState(false);
   const [checkoutModalVisible, setCheckoutModalVisible] = useState(false);
   const [tenderMethod, setTenderMethod] = useState<'cash' | 'mobile_money'>('mobile_money');
@@ -100,8 +104,55 @@ export default function App() {
   const [receiptModalVisible, setReceiptModalVisible] = useState(false);
   const [lastSale, setLastSale] = useState<CompletedSale | null>(null);
 
+  // Check health and initialize backend data
+  const checkServerAndSync = useCallback(async () => {
+    setIsCheckingConnection(true);
+    const healthy = await mobileApi.checkHealth();
+    setIsOnline(healthy);
+    setIsCheckingConnection(false);
+
+    if (healthy) {
+      try {
+        const [cashiersList, shopsList] = await Promise.all([
+          mobileApi.getCashiers().catch(() => fallbackCashiers),
+          mobileApi.getShops().catch(() => fallbackShops),
+        ]);
+        if (cashiersList.length) {
+          setCashiers(cashiersList);
+          setSelectedCashier(cashiersList[0]);
+        }
+        if (shopsList.length) {
+          setShops(shopsList);
+          setCurrentShop(shopsList[0]);
+        }
+      } catch {
+        // preserve fallback state
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    checkServerAndSync();
+  }, [checkServerAndSync]);
+
+  // Load catalog and active shift when cashier logs in
+  const loadActiveCatalog = useCallback(async () => {
+    if (!isOnline) return;
+    try {
+      const [prods, shift] = await Promise.all([
+        mobileApi.getProducts().catch(() => fallbackProducts),
+        mobileApi.getCurrentShift().catch(() => null),
+      ]);
+      if (prods.length) setProducts(prods);
+      if (shift) setCurrentShift(shift);
+    } catch {
+      // use local catalog
+    }
+  }, [isOnline]);
+
   // Keypad PIN handling
-  const handleKeypadPress = (val: string) => {
+  const handleKeypadPress = async (val: string) => {
+    if (isAuthenticating) return;
     if (val === 'C') {
       setEnteredPin('');
       return;
@@ -114,21 +165,62 @@ export default function App() {
       const nextPin = enteredPin + val;
       setEnteredPin(nextPin);
       if (nextPin.length === 4) {
-        if (nextPin === '1234') {
-          setTimeout(() => {
+        setIsAuthenticating(true);
+
+        if (isOnline) {
+          try {
+            await mobileApi.pinLogin(selectedCashier.id, nextPin, currentShop.id);
             setCashierLoggedIn(true);
             setEnteredPin('');
-          }, 200);
+            loadActiveCatalog();
+          } catch (err: any) {
+            // Check fallback for offline demo
+            if (nextPin === '1234') {
+              Alert.alert('Demo Offline Fallback', 'Authenticated with local demo profile.');
+              setCashierLoggedIn(true);
+              setEnteredPin('');
+            } else {
+              Alert.alert('Login Failed', err.message || 'Invalid PIN.');
+              setEnteredPin('');
+            }
+          } finally {
+            setIsAuthenticating(false);
+          }
         } else {
-          Alert.alert('Invalid PIN', 'Please enter your 4-digit cashier PIN (Demo: 1234).');
-          setEnteredPin('');
+          // Offline mode validation
+          if (nextPin === '1234') {
+            setCashierLoggedIn(true);
+            setEnteredPin('');
+          } else {
+            Alert.alert('Invalid PIN', 'Offline Demo PIN is 1234.');
+            setEnteredPin('');
+          }
+          setIsAuthenticating(false);
         }
       }
     }
   };
 
+  // Sync pending offline sales to the backend /sync/push
+  const handleSyncPendingSales = async () => {
+    if (pendingSyncSales.length === 0) return;
+    setIsSyncing(true);
+    try {
+      const res = await mobileApi.syncPush(pendingSyncSales);
+      Alert.alert(
+        'Sync Complete',
+        `Successfully synced ${res.processed.sales.length} transactions to the central server.`,
+      );
+      setPendingSyncSales([]);
+    } catch (err: any) {
+      Alert.alert('Sync Failed', err.message || 'Could not connect to sync service.');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   // Cart actions
-  const addToCart = (product: Product) => {
+  const addToCart = (product: MobileProduct) => {
     setCart((prev) => {
       const existing = prev.find((item) => item.product.id === product.id);
       if (existing) {
@@ -166,7 +258,6 @@ export default function App() {
     return cart.reduce((sum, item) => sum + item.quantity, 0);
   }, [cart]);
 
-  // Filter products
   const filteredProducts = useMemo(() => {
     let list = products;
     if (selectedCategory !== 'All') {
@@ -188,10 +279,56 @@ export default function App() {
     setCheckoutModalVisible(true);
   };
 
-  const handleCompleteSale = () => {
+  // Complete checkout & tender settlement
+  const handleCompleteSale = async () => {
     const paidMinor = tenderMethod === 'cash' ? Math.round(tenderedCash * 100) : cartTotalMinor;
     const changeMinor = paidMinor > cartTotalMinor ? paidMinor - cartTotalMinor : 0;
-    const receiptNum = `RS-${Date.now().toString().slice(-6)}`;
+    const clientUuid = `sale-cli-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    let receiptNum = `RS-${Date.now().toString().slice(-6)}`;
+    let isSynced = false;
+
+    const salePayload = {
+      clientId: clientUuid,
+      shiftId: currentShift?.id ?? null,
+      items: cart.map((c) => ({
+        productId: c.product.id,
+        quantity: c.quantity,
+        unitPriceMinor: c.product.sellingPriceMinor,
+        discountMinor: 0,
+      })),
+      payments: [
+        {
+          method: tenderMethod,
+          amountMinor: cartTotalMinor,
+          reference: tenderMethod === 'mobile_money' ? mpesaCode : undefined,
+        },
+      ],
+      soldAt: new Date().toISOString(),
+      receiptNumber: receiptNum,
+      totalMinor: cartTotalMinor,
+      paidMinor,
+      changeMinor,
+      cashierName: selectedCashier.fullName,
+    };
+
+    // Try posting to live backend
+    if (isOnline) {
+      try {
+        const liveRes = await mobileApi.createSale({
+          shiftId: currentShift?.id ?? null,
+          items: salePayload.items,
+          payments: salePayload.payments,
+        });
+        receiptNum = liveRes.sale.receiptNumber;
+        isSynced = true;
+      } catch {
+        // Fallback to queueing for sync
+        setPendingSyncSales((prev) => [...prev, salePayload]);
+      }
+    } else {
+      // Queue offline sale
+      setPendingSyncSales((prev) => [...prev, salePayload]);
+    }
 
     const saleRecord: CompletedSale = {
       receiptNumber: receiptNum,
@@ -202,10 +339,11 @@ export default function App() {
       paymentMethod: tenderMethod,
       reference: tenderMethod === 'mobile_money' ? mpesaCode : undefined,
       items: [...cart],
-      cashierName,
+      cashierName: selectedCashier.fullName,
+      synced: isSynced,
     };
 
-    // Update stock levels
+    // Deduct stock locally
     setProducts((prev) =>
       prev.map((p) => {
         const sold = cart.find((c) => c.product.id === p.id);
@@ -213,7 +351,7 @@ export default function App() {
       }),
     );
 
-    // Update shift metrics
+    // Update shift
     if (currentShift) {
       setCurrentShift({
         ...currentShift,
@@ -229,25 +367,45 @@ export default function App() {
   };
 
   // Shift Management Handlers
-  const handleOpenShift = () => {
+  const handleOpenShift = async () => {
     const floatMinor = Math.round(Number(openingFloatInput) * 100);
+    if (isOnline) {
+      try {
+        const shift = await mobileApi.openShift(floatMinor);
+        setCurrentShift(shift);
+        setOpenShiftModal(false);
+        Alert.alert('Shift Started', `Till opened online with ${formatKES(floatMinor)} float.`);
+        return;
+      } catch {
+        // continue with local fallback
+      }
+    }
+
     setCurrentShift({
       id: `shift-${Date.now()}`,
       openedAt: new Date().toISOString(),
       openingFloatMinor: floatMinor,
       cashSalesMinor: 0,
       salesCount: 0,
-      cashierName,
+      cashierName: selectedCashier.fullName,
     });
     setOpenShiftModal(false);
-    Alert.alert('Shift Started', `Till opened with ${formatKES(floatMinor)} float.`);
+    Alert.alert('Shift Started (Local)', `Till opened with ${formatKES(floatMinor)} float.`);
   };
 
-  const handleCloseShift = () => {
+  const handleCloseShift = async () => {
     if (!currentShift) return;
     const countedMinor = Math.round(Number(countedCashInput) * 100);
     const expectedMinor = currentShift.openingFloatMinor + currentShift.cashSalesMinor;
     const diff = countedMinor - expectedMinor;
+
+    if (isOnline && !currentShift.id.startsWith('shift-local')) {
+      try {
+        await mobileApi.closeShift(currentShift.id, countedMinor);
+      } catch {
+        // proceed with local close
+      }
+    }
 
     Alert.alert(
       'Till Reconciled & Closed',
@@ -271,42 +429,57 @@ export default function App() {
     return (
       <SafeAreaView style={styles.loginContainer}>
         <StatusBar style="light" />
+
+        {/* Top Connection Status */}
+        <View style={styles.loginConnectionRow}>
+          <TouchableOpacity
+            style={styles.connectionBadge}
+            onPress={() => setSettingsModalVisible(true)}
+          >
+            <View style={[styles.statusDot, { backgroundColor: isOnline ? '#2ecc71' : '#e67e22' }]} />
+            <Text style={styles.connectionText}>
+              {isOnline ? 'Online API' : 'Offline Mode'}
+            </Text>
+            <Text style={styles.settingsGear}>⚙</Text>
+          </TouchableOpacity>
+        </View>
+
         <View style={styles.loginHeader}>
           <View style={styles.logoBadge}>
             <Text style={styles.logoBadgeText}>P</Text>
           </View>
           <Text style={styles.appTitle}>PesaPOS Terminal</Text>
-          <Text style={styles.shopSubtitle}>Demo CBD Shop · Cashier APK</Text>
+          <Text style={styles.shopSubtitle}>{currentShop.name} · Cashier Terminal</Text>
         </View>
 
-        <View style={styles.cashierSelectRow}>
-          <TouchableOpacity
-            style={[styles.cashierChip, cashierName === 'Cashier One' && styles.cashierChipActive]}
-            onPress={() => setCashierName('Cashier One')}
-          >
-            <Text style={[styles.cashierChipText, cashierName === 'Cashier One' && styles.cashierChipTextActive]}>
-              Cashier One
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.cashierChip, cashierName === 'Cashier Two' && styles.cashierChipActive]}
-            onPress={() => setCashierName('Cashier Two')}
-          >
-            <Text style={[styles.cashierChipText, cashierName === 'Cashier Two' && styles.cashierChipTextActive]}>
-              Cashier Two
-            </Text>
-          </TouchableOpacity>
-        </View>
+        {/* Cashier Selector */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.cashierSelectRow}>
+          {cashiers.map((c) => (
+            <TouchableOpacity
+              key={c.id}
+              style={[styles.cashierChip, selectedCashier.id === c.id && styles.cashierChipActive]}
+              onPress={() => setSelectedCashier(c)}
+            >
+              <Text style={[styles.cashierChipText, selectedCashier.id === c.id && styles.cashierChipTextActive]}>
+                {c.fullName}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
 
         <Text style={styles.pinPrompt}>Enter 4-Digit Cashier PIN</Text>
-        <View style={styles.pinDotsRow}>
-          {[0, 1, 2, 3].map((idx) => (
-            <View
-              key={idx}
-              style={[styles.pinDot, enteredPin.length > idx && styles.pinDotFilled]}
-            />
-          ))}
-        </View>
+        {isAuthenticating ? (
+          <ActivityIndicator size="small" color="#5fd6b5" style={{ marginVertical: 16 }} />
+        ) : (
+          <View style={styles.pinDotsRow}>
+            {[0, 1, 2, 3].map((idx) => (
+              <View
+                key={idx}
+                style={[styles.pinDot, enteredPin.length > idx && styles.pinDotFilled]}
+              />
+            ))}
+          </View>
+        )}
 
         {/* Touch Keypad */}
         <View style={styles.keypadGrid}>
@@ -325,11 +498,58 @@ export default function App() {
           style={styles.quickPinBtn}
           onPress={() => {
             setEnteredPin('1234');
-            setTimeout(() => setCashierLoggedIn(true), 200);
+            handleKeypadPress('1234'.slice(-1));
           }}
         >
           <Text style={styles.quickPinText}>Tap to autofill demo PIN: 1234</Text>
         </TouchableOpacity>
+
+        {/* ================= MODAL: SERVER SETTINGS ================= */}
+        <Modal visible={settingsModalVisible} animationType="slide">
+          <SafeAreaView style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Server Configuration</Text>
+              <TouchableOpacity onPress={() => setSettingsModalVisible(false)}>
+                <Text style={styles.modalCloseText}>Done</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ padding: 20 }}>
+              <Text style={styles.fieldLabel}>Backend API Base URL</Text>
+              <TextInput
+                style={styles.textInput}
+                value={apiUrl}
+                onChangeText={setApiUrl}
+                placeholder="http://localhost:3000"
+                autoCapitalize="none"
+              />
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                <TouchableOpacity
+                  style={[styles.chipBtn, { flex: 1, alignItems: 'center' }]}
+                  onPress={() => setApiUrl('http://localhost:3000')}
+                >
+                  <Text style={styles.chipBtnText}>Localhost</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.chipBtn, { flex: 1, alignItems: 'center' }]}
+                  onPress={() => setApiUrl('http://10.0.2.2:3000')}
+                >
+                  <Text style={styles.chipBtnText}>Android Emul.</Text>
+                </TouchableOpacity>
+              </View>
+
+              <TouchableOpacity
+                style={[styles.checkoutBtn, { marginTop: 24 }]}
+                onPress={() => {
+                  setApiBaseUrl(apiUrl);
+                  checkServerAndSync();
+                  setSettingsModalVisible(false);
+                }}
+              >
+                <Text style={styles.checkoutBtnText}>Save & Test Connection</Text>
+              </TouchableOpacity>
+            </View>
+          </SafeAreaView>
+        </Modal>
       </SafeAreaView>
     );
   }
@@ -342,11 +562,22 @@ export default function App() {
       {/* Top Cashier Status Bar */}
       <View style={styles.topBar}>
         <View>
-          <Text style={styles.topBarTitle}>🛒 {cashierName}</Text>
-          <Text style={styles.topBarShop}>CBD Branch · Till Active</Text>
+          <Text style={styles.topBarTitle}>🛒 {selectedCashier.fullName}</Text>
+          <Text style={styles.topBarShop}>{currentShop.name} · Till Active</Text>
         </View>
 
         <View style={styles.topBarActions}>
+          {/* Connection status pill */}
+          <TouchableOpacity
+            style={[styles.statusPill, { backgroundColor: isOnline ? '#eafaf1' : '#fef5e7' }]}
+            onPress={checkServerAndSync}
+          >
+            <View style={[styles.statusDot, { backgroundColor: isOnline ? '#2ecc71' : '#e67e22' }]} />
+            <Text style={[styles.statusPillText, { color: isOnline ? '#27ae60' : '#d35400' }]}>
+              {isCheckingConnection ? 'Checking...' : isOnline ? 'Online' : 'Offline'}
+            </Text>
+          </TouchableOpacity>
+
           {currentShift ? (
             <TouchableOpacity
               style={styles.shiftPill}
@@ -371,6 +602,26 @@ export default function App() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* Offline Pending Sync Banner */}
+      {pendingSyncSales.length > 0 && (
+        <View style={styles.syncBanner}>
+          <Text style={styles.syncBannerText}>
+            ⚡ {pendingSyncSales.length} sale(s) saved offline
+          </Text>
+          <TouchableOpacity
+            style={styles.syncBtn}
+            onPress={handleSyncPendingSales}
+            disabled={isSyncing}
+          >
+            {isSyncing ? (
+              <ActivityIndicator size="small" color="#ffffff" />
+            ) : (
+              <Text style={styles.syncBtnText}>Sync Now →</Text>
+            )}
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Search & Category Pills */}
       <View style={styles.filterBar}>
@@ -617,7 +868,12 @@ export default function App() {
           <SafeAreaView style={[styles.modalContainer, { backgroundColor: '#f0f4f8' }]}>
             <View style={{ padding: 24, flex: 1, justifyContent: 'center' }}>
               <View style={styles.receiptCard}>
-                <Text style={styles.receiptShopName}>DEMO SUPERMARKET</Text>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={styles.receiptShopName}>{currentShop.name.toUpperCase()}</Text>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: lastSale.synced ? '#27ae60' : '#e67e22' }}>
+                    {lastSale.synced ? '🟢 Synced' : '🟠 Queued Offline'}
+                  </Text>
+                </View>
                 <Text style={styles.receiptShopSub}>CBD Shop · Nairobi, Kenya</Text>
                 <Text style={styles.receiptShopSub}>Receipt: {lastSale.receiptNumber}</Text>
                 <Text style={styles.receiptShopSub}>Cashier: {lastSale.cashierName}</Text>
@@ -735,13 +991,18 @@ export default function App() {
 const styles = StyleSheet.create({
   // PIN Login Screen Styles
   loginContainer: { flex: 1, backgroundColor: '#0d253d', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  loginConnectionRow: { position: 'absolute', top: 50, right: 20 },
+  connectionBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#183c5b', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, gap: 6 },
+  connectionText: { color: '#ffffff', fontSize: 11, fontWeight: '700' },
+  settingsGear: { color: '#889eb2', fontSize: 13 },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
   loginHeader: { alignItems: 'center', marginBottom: 20 },
   logoBadge: { width: 50, height: 50, borderRadius: 12, backgroundColor: '#5fd6b5', alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
   logoBadgeText: { fontSize: 28, fontWeight: '900', color: '#0d253d' },
   appTitle: { fontSize: 24, fontWeight: '800', color: '#ffffff' },
   shopSubtitle: { fontSize: 13, color: '#90aabf', marginTop: 4 },
-  cashierSelectRow: { flexDirection: 'row', gap: 10, marginVertical: 14 },
-  cashierChip: { paddingVertical: 8, paddingHorizontal: 16, borderRadius: 20, backgroundColor: '#183c5b' },
+  cashierSelectRow: { flexDirection: 'row', gap: 10, marginVertical: 14, maxHeight: 44 },
+  cashierChip: { paddingVertical: 8, paddingHorizontal: 16, borderRadius: 20, backgroundColor: '#183c5b', height: 36, justifyContent: 'center' },
   cashierChipActive: { backgroundColor: '#147c70' },
   cashierChipText: { color: '#9bb4c6', fontSize: 12, fontWeight: '600' },
   cashierChipTextActive: { color: '#ffffff', fontWeight: 'bold' },
@@ -761,10 +1022,17 @@ const styles = StyleSheet.create({
   topBarTitle: { fontSize: 16, fontWeight: '800', color: '#162b3d' },
   topBarShop: { fontSize: 11, color: '#7c8e9d' },
   topBarActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  statusPill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 5, borderRadius: 12, gap: 5 },
+  statusPillText: { fontSize: 11, fontWeight: '700' },
   shiftPill: { backgroundColor: '#e5f6f0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16 },
   shiftPillText: { fontSize: 11, fontWeight: '700', color: '#147c70' },
   lockBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#f0f3f6' },
   lockBtnText: { fontSize: 11, fontWeight: '600', color: '#556677' },
+
+  syncBanner: { backgroundColor: '#fff8e7', borderBottomWidth: 1, borderBottomColor: '#fae5b6', paddingHorizontal: 16, paddingVertical: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  syncBannerText: { fontSize: 12, fontWeight: '700', color: '#b7791f' },
+  syncBtn: { backgroundColor: '#b7791f', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6 },
+  syncBtnText: { color: '#ffffff', fontSize: 11, fontWeight: '800' },
 
   filterBar: { padding: 12, backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: '#edf1f4' },
   searchInput: { backgroundColor: '#f4f7f9', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 10, fontSize: 13, color: '#112233' },

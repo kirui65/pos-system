@@ -14,6 +14,7 @@ import { salesRouter } from './modules/sales/routes';
 import { shiftsRouter } from './modules/shifts/routes';
 import { reportsRouter } from './modules/reports/routes';
 import { settingsRouter } from './modules/settings/routes';
+import { syncRouter } from './modules/sync/routes';
 
 export const app = express();
 app.use(requestLogger);
@@ -30,6 +31,7 @@ app.use(salesRouter);
 app.use(shiftsRouter);
 app.use(reportsRouter);
 app.use(settingsRouter);
+app.use(syncRouter);
 app.use(errorHandler);
 
 

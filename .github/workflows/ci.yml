@@ -22,8 +22,10 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm --workspace backend run lint
+      - run: npm --workspace backend run test
       - run: npm --workspace backend run build
       - run: npm --workspace dashboard run build
+      - run: npm --workspace mobile run lint
       - run: npm --workspace backend run migrate:up
       - run: npm --workspace backend run migrate:down
       - run: npm --workspace backend run migrate:up

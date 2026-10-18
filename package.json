@@ -9,7 +9,10 @@
     "dashboard:build": "npm --workspace dashboard run build",
     "mobile:start": "npm --workspace mobile run start",
     "mobile:android": "npm --workspace mobile run android",
+    "mobile:build:apk": "npm --workspace mobile run build:apk",
+    "mobile:build:local": "npm --workspace mobile run build:local",
     "build": "npm --workspace backend run build && npm --workspace dashboard run build",
-    "lint": "npm --workspace backend run lint"
+    "lint": "npm --workspace backend run lint",
+    "test": "npm --workspace backend run test"
   }
 }

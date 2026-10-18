@@ -1,1 +1,25 @@
-{"expo":{"name":"POS System","slug":"pos-system","version":"0.1.0","orientation":"portrait","userInterfaceStyle":"light","splash":{"resizeMode":"contain","backgroundColor":"#ffffff"}}}
+{
+  "expo": {
+    "name": "POS System",
+    "slug": "pos-system",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "android": {
+      "package": "com.possystem.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0d253d"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "dea47f3c-591d-451d-bafc-ba9f76a0258b"
+      }
+    },
+    "owner": "haruna-dev"
+  }
+}

@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "lint": "eslint src --ext .ts",
+    "test": "tsx --test tests/*.test.ts",
     "migrate:up": "node-pg-migrate up -m src/db/migrations -d DATABASE_URL --migrations-table pgmigrations",
     "migrate:down": "node-pg-migrate down -m src/db/migrations -d DATABASE_URL --migrations-table pgmigrations",
     "seed": "tsx src/db/seeds/demo.ts"

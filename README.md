@@ -32,16 +32,32 @@ All authenticated requests use `Authorization: Bearer <accessToken>`. `POST /aut
 
 `GET /shops` returns accessible shops for the authenticated user, and `POST /auth/switch-shop` switches the user's active shop context. `GET /auth/cashiers` lists active cashiers for quick terminal login. `GET /customers` searches registered customers, `POST /customers` creates customer records with phone contacts and credit limits, and `GET /customers/:id` retrieves customer credit balances.
 
-## Dashboard
+## Offline sync API
 
-The React dashboard now includes:
-1. **Interactive Point of Sale (POS)**: Full-featured register with product search, category filters, live cart, quantity toggles, and customer assignment.
-2. **Checkout & Tender Settlement**: Cash payment with tender change calculator, quick denomination chips, and M-Pesa mobile money reference entry.
-3. **Receipt Generation**: Printable itemized retail receipt modal with breakdown of totals, taxes, and change.
-4. **Overview & Analytics**: Live KES sales metrics, transaction count, average basket size, 7-day trend chart, M-Pesa/Cash ratio donut, and low-stock alerts.
-5. **Sales History**: Audit log of past transactions with searchable receipt numbers and detail viewers.
-6. **Product & Customer Management**: View catalogues, check store balances, and add new products and customer profiles.
-7. **Authentication & Multi-Shop Support**: Quick demo credential presets, cashier PIN login, and live shop switching.
+- `GET /sync/pull?since=<iso8601>`: Returns latest products, categories, active shop stock levels, customers, and active shift updated since the specified timestamp.
+- `POST /sync/push`: Accepts `{ deviceId?, sales: [...], customers: [...] }`. Validates sales, checks idempotency using `clientId` to prevent duplicate transaction recording on retries, deducts shop inventory atomically, registers append-only entries in `stock_movements`, updates customer store credit balances if underpaid, and returns processed server IDs and receipt numbers.
+
+## Mobile terminal app
+
+The Expo / React Native mobile cashier terminal (`mobile/App.tsx`) connects directly to the backend API:
+1. **Live Network Awareness**: Automatic connectivity detection with online/offline badge in the terminal header.
+2. **Server Configuration**: Built-in modal to point the terminal to localhost, Android emulator (`10.0.2.2:3000`), or remote server IP.
+3. **Cashier PIN Authentication**: Authenticates cashiers via `/auth/pin-login` with offline demo fallback.
+4. **Resilient POS & Offline Queue**: Registers sales against live backend `/sales` when online; automatically queues sales locally if offline and displays a 1-tap `Sync Now` banner that syncs queued sales via `/sync/push`.
+5. **Shift Drawer Management**: Opens and closes register till shifts directly against `/shifts/open` and `/shifts/close` with real-time discrepancy calculation.
+
+## Automated tests
+
+Run the automated test suite across all modules:
+```bash
+npm test
+```
+The test suite covers:
+- JWT access and refresh token lifecycle, verification, expiration, and cashier PIN hashing (`tests/tokens.test.ts`).
+- Sales calculation, line items, discounts, tax, multi-tender settlement (cash & M-Pesa), customer credit, and negative total rejection (`tests/sales-calc.test.ts`).
+- Shift opening float validation, expected cash tally, and physical cash variance/shortage/overage calculation (`tests/shifts.test.ts`).
+- Offline sync schema validation, client-id idempotency on network retries, and delta timestamp filtering (`tests/sync.test.ts`).
+- HTTP API integration: Health endpoint, Helmet security headers, and authentication route protection (`tests/api.test.ts`).
 
 Run the migration reversibility check with `npm --workspace backend run migrate:up && npm --workspace backend run migrate:down && npm --workspace backend run migrate:up`.
 

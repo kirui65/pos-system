@@ -140,4 +140,28 @@ export const api = {
       }),
     staff: () => request<{ staff: StaffMember[] }>('/staff'),
   },
+
+  // Offline Sync
+  sync: {
+    pull: (since?: string) =>
+      request<{
+        serverTime: string;
+        products: Product[];
+        categories: any[];
+        stockLevels: any[];
+        customers: Customer[];
+        activeShift: Shift | null;
+      }>(`/sync/pull${since ? `?since=${encodeURIComponent(since)}` : ''}`),
+    push: (data: { deviceId?: string; sales?: any[]; customers?: any[] }) =>
+      request<{
+        serverTime: string;
+        processed: {
+          customers: any[];
+          sales: any[];
+        };
+      }>('/sync/push', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+  },
 };
