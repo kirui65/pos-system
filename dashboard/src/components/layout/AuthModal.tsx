@@ -1,40 +1,128 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { User } from '../../types';
 import { api } from '../../services/api';
 import { useToast } from '../ui/Toast';
+import {
+  AlertCircle,
+  ArrowRight,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  Mail,
+  Package,
+  Receipt,
+  ShieldCheck,
+  Store,
+  Users,
+} from '../ui/Icon';
 
 interface AuthModalProps {
   onSuccess: (user: User) => void;
 }
 
+type AuthTab = 'password' | 'pin';
+
 export function AuthModal({ onSuccess }: AuthModalProps) {
-  const { error, success } = useToast();
-  const [authTab, setAuthTab] = useState<'password' | 'pin'>('password');
+  const { success } = useToast();
+  const [authTab, setAuthTab] = useState<AuthTab>('password');
   const [email, setEmail] = useState(import.meta.env.DEV ? 'manager@demo.local' : '');
   const [password, setPassword] = useState(import.meta.env.DEV ? 'DemoPass123!' : '');
+  const [showPassword, setShowPassword] = useState(false);
   const [pin, setPin] = useState(import.meta.env.DEV ? '1234' : '');
+  const [showPin, setShowPin] = useState(false);
   const [selectedCashierId, setSelectedCashierId] = useState('');
   const [cashiers, setCashiers] = useState<Array<{ id: string; fullName: string }>>([]);
+  const [cashiersLoading, setCashiersLoading] = useState(false);
+  const [cashiersError, setCashiersError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const loadCashiers = useCallback(async () => {
+    setCashiersLoading(true);
+    setCashiersError(null);
+    try {
+      const { cashiers: list } = await api.auth.cashiers();
+      setCashiers(list);
+      setSelectedCashierId((prev) => (list.some((c) => c.id === prev) ? prev : list[0]?.id ?? ''));
+    } catch {
+      setCashiers([]);
+      setSelectedCashierId('');
+      setCashiersError('Could not load cashier accounts. Check your connection and try again.');
+    } finally {
+      setCashiersLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (authTab !== 'pin') return;
-    api.auth.cashiers().then(({ cashiers }) => {
-      setCashiers(cashiers);
-      setSelectedCashierId(cashiers[0]?.id ?? '');
-    }).catch(() => error('Could not load the list of cashiers.'));
+    let active = true;
+    setCashiersLoading(true);
+    setCashiersError(null);
+    api.auth
+      .cashiers()
+      .then(({ cashiers: list }) => {
+        if (!active) return;
+        setCashiers(list);
+        setSelectedCashierId((prev) => (list.some((c) => c.id === prev) ? prev : list[0]?.id ?? ''));
+      })
+      .catch(() => {
+        if (!active) return;
+        setCashiers([]);
+        setSelectedCashierId('');
+        setCashiersError('Could not load cashier accounts. Check your connection and try again.');
+      })
+      .finally(() => {
+        if (active) setCashiersLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [authTab]);
+
+  const handleTabChange = (nextTab: AuthTab) => {
+    if (nextTab === authTab) return;
+    setAuthTab(nextTab);
+    setFormError(null);
+  };
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+
+    if (authTab === 'password') {
+      const trimmedEmail = email.trim();
+      if (!trimmedEmail) {
+        setFormError('Please enter your email address.');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        setFormError('Please enter a valid email address.');
+        return;
+      }
+      if (!password) {
+        setFormError('Please enter your password.');
+        return;
+      }
+    } else {
+      if (!selectedCashierId) {
+        setFormError('Please select a cashier account.');
+        return;
+      }
+      if (pin.length < 4 || pin.length > 12) {
+        setFormError('Enter a security PIN between 4 and 12 digits.');
+        return;
+      }
+    }
+
     try {
       setLoading(true);
-      let res;
-      if (authTab === 'password') {
-        res = await api.auth.login(email, password);
-      } else {
-        res = await api.auth.pinLogin(selectedCashierId, pin);
-      }
+      const res =
+        authTab === 'password'
+          ? await api.auth.login(email.trim(), password)
+          : await api.auth.pinLogin(selectedCashierId, pin);
 
       if (res && res.accessToken) {
         localStorage.setItem('pos_access_token', res.accessToken);
@@ -43,197 +131,325 @@ export function AuthModal({ onSuccess }: AuthModalProps) {
         onSuccess(res.user);
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Authentication failed';
-      error(msg);
+      const msg = err instanceof Error ? err.message : 'Unable to sign in. Please check your credentials.';
+      setFormError(msg);
     } finally {
       setLoading(false);
     }
   };
 
+  const pinSubmitDisabled = loading || (authTab === 'pin' && (cashiersLoading || !selectedCashierId));
+
   return (
-    <div
-      className="overlay"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(13, 37, 61, 0.7)',
-        backdropFilter: 'blur(4px)',
-        display: 'grid',
-        placeItems: 'center',
-        zIndex: 2000,
-      }}
-    >
-      <div
-        className="auth-card"
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          background: '#ffffff',
-          borderRadius: 14,
-          boxShadow: '0 20px 50px rgba(0,0,0,0.25)',
-          width: 'min(420px, 92vw)',
-          padding: '30px',
-        }}
-      >
-        <div style={{ textAlign: 'center', marginBottom: 20 }}>
-          <h2 style={{ margin: '0 0 4px', fontSize: 20, fontWeight: 800, color: '#13283b' }}>
-            pesa<span style={{ color: '#147c70' }}>POS</span> Sign In
-          </h2>
-          <p style={{ margin: 0, fontSize: 12, color: '#778899' }}>
-            Sign in with your email or cashier PIN
+    <div className="auth-page">
+      {/* Brand Panel (desktop left column / mobile compact header) */}
+      <section className="auth-brand" aria-label="pesaPOS overview">
+        <div className="auth-brand-inner">
+          <div className="auth-logo">
+            <span className="auth-logo-mark" aria-hidden="true">P</span>
+            <span className="auth-logo-word">
+              pesa<span>POS</span>
+            </span>
+          </div>
+
+          <div className="auth-brand-copy">
+            <h1>Every counter, shift, and shelf in one place.</h1>
+            <p>
+              Manage live sales, track stock levels, reconcile cash and M-Pesa shifts, and monitor every branch from a single workspace.
+            </p>
+          </div>
+
+          <ul className="auth-highlights">
+            <li>
+              <span className="auth-highlight-icon" aria-hidden="true">
+                <Store size={17} />
+              </span>
+              <div>
+                <strong>Multi-branch control</strong>
+                <span>Switch outlets instantly with isolated shop totals.</span>
+              </div>
+            </li>
+            <li>
+              <span className="auth-highlight-icon" aria-hidden="true">
+                <Receipt size={17} />
+              </span>
+              <div>
+                <strong>Cash &amp; M-Pesa reconciliation</strong>
+                <span>Close shifts accurately with expected vs. counted cash.</span>
+              </div>
+            </li>
+            <li>
+              <span className="auth-highlight-icon" aria-hidden="true">
+                <Package size={17} />
+              </span>
+              <div>
+                <strong>Proactive stock alerts</strong>
+                <span>Spot low-stock items before your shelves run empty.</span>
+              </div>
+            </li>
+          </ul>
+
+          <div className="auth-brand-footer">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>Protected role-based access for owners, managers, and cashiers</span>
+          </div>
+        </div>
+      </section>
+
+      {/* Sign-In Form Panel */}
+      <main className="auth-main">
+        <div className="auth-shell">
+          <div className="auth-surface">
+            <div className="auth-header">
+              <h2>Welcome back</h2>
+              <p>
+                {authTab === 'password'
+                  ? 'Sign in with your owner or manager account.'
+                  : 'Select your cashier profile and enter your PIN.'}
+              </p>
+            </div>
+
+            <div className="auth-tabs" role="tablist" aria-label="Sign-in method">
+              <button
+                type="button"
+                role="tab"
+                id="auth-tab-password"
+                aria-selected={authTab === 'password'}
+                aria-controls="auth-panel-password"
+                className={`auth-tab ${authTab === 'password' ? 'active' : ''}`}
+                onClick={() => handleTabChange('password')}
+              >
+                <Mail size={15} aria-hidden="true" />
+                <span>Owner / Manager</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="auth-tab-pin"
+                aria-selected={authTab === 'pin'}
+                aria-controls="auth-panel-pin"
+                className={`auth-tab ${authTab === 'pin' ? 'active' : ''}`}
+                onClick={() => handleTabChange('pin')}
+              >
+                <KeyRound size={15} aria-hidden="true" />
+                <span>Cashier PIN</span>
+              </button>
+            </div>
+
+            {formError && (
+              <div className="auth-alert" role="alert">
+                <AlertCircle size={16} aria-hidden="true" />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleSignIn}
+              noValidate
+              className="auth-form"
+              role="tabpanel"
+              id={authTab === 'password' ? 'auth-panel-password' : 'auth-panel-pin'}
+              aria-labelledby={authTab === 'password' ? 'auth-tab-password' : 'auth-tab-pin'}
+            >
+              {authTab === 'password' ? (
+                <>
+                  <div className="auth-field">
+                    <label htmlFor="auth-email">Email address</label>
+                    <div className="auth-input-wrap">
+                      <span className="auth-input-icon" aria-hidden="true">
+                        <Mail size={16} />
+                      </span>
+                      <input
+                        id="auth-email"
+                        required
+                        type="email"
+                        inputMode="email"
+                        autoComplete="username"
+                        placeholder="you@business.com"
+                        value={email}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (formError) setFormError(null);
+                        }}
+                        aria-invalid={Boolean(formError && !email.trim())}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="auth-field">
+                    <label htmlFor="auth-password">Password</label>
+                    <div className="auth-input-wrap">
+                      <span className="auth-input-icon" aria-hidden="true">
+                        <Lock size={16} />
+                      </span>
+                      <input
+                        id="auth-password"
+                        required
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        placeholder="Enter your password"
+                        className="has-toggle"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          if (formError) setFormError(null);
+                        }}
+                        aria-invalid={Boolean(formError && !password)}
+                      />
+                      <button
+                        type="button"
+                        className="auth-visibility-btn"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        title={showPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="auth-field">
+                    <label htmlFor="auth-cashier">Cashier account</label>
+                    <div className="auth-input-wrap">
+                      <span className="auth-input-icon" aria-hidden="true">
+                        <Users size={16} />
+                      </span>
+                      <select
+                        id="auth-cashier"
+                        value={selectedCashierId}
+                        required
+                        disabled={cashiersLoading || !cashiers.length}
+                        onChange={(e) => {
+                          setSelectedCashierId(e.target.value);
+                          if (formError) setFormError(null);
+                        }}
+                      >
+                        {cashiersLoading && <option value="">Loading cashiers…</option>}
+                        {!cashiersLoading && !cashiers.length && (
+                          <option value="">No cashiers available</option>
+                        )}
+                        {cashiers.map((cashier) => (
+                          <option key={cashier.id} value={cashier.id}>
+                            {cashier.fullName}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="auth-select-chevron" aria-hidden="true">
+                        <ChevronDown size={16} />
+                      </span>
+                    </div>
+
+                    {cashiersError && (
+                      <div className="auth-field-error">
+                        <span>{cashiersError}</span>
+                        <button type="button" onClick={loadCashiers}>
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                    {!cashiersLoading && !cashiersError && !cashiers.length && (
+                      <p className="auth-field-hint">
+                        No active cashier accounts were found yet. Ask a manager to add one.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="auth-field">
+                    <div className="auth-label-row">
+                      <label htmlFor="auth-pin">Security PIN</label>
+                      <span className="auth-label-meta">4–12 digits</span>
+                    </div>
+                    <div className="auth-input-wrap">
+                      <span className="auth-input-icon" aria-hidden="true">
+                        <Lock size={16} />
+                      </span>
+                      <input
+                        id="auth-pin"
+                        required
+                        type={showPin ? 'text' : 'password'}
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={12}
+                        placeholder="Enter PIN"
+                        className="has-toggle auth-pin-input"
+                        value={pin}
+                        onChange={(e) => {
+                          setPin(e.target.value);
+                          if (formError) setFormError(null);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="auth-visibility-btn"
+                        onClick={() => setShowPin((prev) => !prev)}
+                        aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                        title={showPin ? 'Hide PIN' : 'Show PIN'}
+                      >
+                        {showPin ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <button type="submit" className="auth-submit" disabled={pinSubmitDisabled}>
+                {loading ? (
+                  <>
+                    <Loader2 size={17} className="spin" aria-hidden="true" />
+                    <span>Signing in…</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Sign in to dashboard</span>
+                    <ArrowRight size={17} aria-hidden="true" />
+                  </>
+                )}
+              </button>
+            </form>
+
+            {import.meta.env.DEV && (
+              <div className="auth-demo">
+                <div className="auth-demo-divider">
+                  <span>Local demo</span>
+                </div>
+                <div className="auth-demo-actions">
+                  <button
+                    type="button"
+                    className="auth-demo-btn"
+                    onClick={() => {
+                      setAuthTab('password');
+                      setEmail('manager@demo.local');
+                      setPassword('DemoPass123!');
+                      setFormError(null);
+                    }}
+                  >
+                    <strong>Manager</strong>
+                    <span>manager@demo.local</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="auth-demo-btn"
+                    onClick={() => {
+                      setAuthTab('pin');
+                      setPin('1234');
+                      setFormError(null);
+                    }}
+                  >
+                    <strong>Cashier</strong>
+                    <span>PIN: 1234</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <p className="auth-support">
+            Need access? Contact your shop owner or manager.
           </p>
         </div>
-
-        <div className="auth-nav" style={{ display: 'flex', borderBottom: '1px solid #edf2f5', marginBottom: 20 }}>
-          <button
-            type="button"
-            className={authTab === 'password' ? 'active' : ''}
-            onClick={() => setAuthTab('password')}
-            style={{
-              flex: 1,
-              padding: 10,
-              border: 0,
-              background: 'transparent',
-              fontWeight: 700,
-              fontSize: 13,
-              cursor: 'pointer',
-              color: authTab === 'password' ? '#147c70' : '#8898a6',
-              borderBottom: authTab === 'password' ? '2px solid #147c70' : '2px solid transparent',
-            }}
-          >
-            Owner or Manager
-          </button>
-          <button
-            type="button"
-            className={authTab === 'pin' ? 'active' : ''}
-            onClick={() => setAuthTab('pin')}
-            style={{
-              flex: 1,
-              padding: 10,
-              border: 0,
-              background: 'transparent',
-              fontWeight: 700,
-              fontSize: 13,
-              cursor: 'pointer',
-              color: authTab === 'pin' ? '#147c70' : '#8898a6',
-              borderBottom: authTab === 'pin' ? '2px solid #147c70' : '2px solid transparent',
-            }}
-          >
-            Cashier PIN
-          </button>
-        </div>
-
-        <form onSubmit={handleSignIn} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {authTab === 'password' ? (
-            <>
-              <label style={{ fontSize: 12, fontWeight: 700, color: '#334455' }}>
-                Email Address
-                <input
-                  required
-                  type="email"
-                  autoComplete="username"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  style={{ width: '100%', marginTop: 6, padding: '10px 12px', border: '1px solid #dce4e8', borderRadius: 7, fontSize: 13 }}
-                />
-              </label>
-
-              <label style={{ fontSize: 12, fontWeight: 700, color: '#334455' }}>
-                Password
-                <input
-                  required
-                  type="password"
-                  value={password}
-                  autoComplete="current-password"
-                  onChange={(e) => setPassword(e.target.value)}
-                  style={{ width: '100%', marginTop: 6, padding: '10px 12px', border: '1px solid #dce4e8', borderRadius: 7, fontSize: 13 }}
-                />
-              </label>
-            </>
-          ) : (
-            <>
-              <label style={{ fontSize: 12, fontWeight: 700, color: '#334455' }}>
-                Select Cashier Account
-                <select
-                  value={selectedCashierId}
-                  required
-                  onChange={(e) => setSelectedCashierId(e.target.value)}
-                  style={{ width: '100%', marginTop: 6, padding: '10px 12px', border: '1px solid #dce4e8', borderRadius: 7, fontSize: 13 }}
-                >
-                  {!cashiers.length && <option value="">No cashiers available</option>}
-                  {cashiers.map((cashier) => <option key={cashier.id} value={cashier.id}>{cashier.fullName}</option>)}
-                </select>
-              </label>
-
-              <label style={{ fontSize: 12, fontWeight: 700, color: '#334455' }}>
-                4-Digit Security PIN
-                <input
-                  required
-                  type="password"
-                  maxLength={6}
-                  placeholder="e.g. 1234"
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value)}
-                  style={{ width: '100%', marginTop: 6, padding: '10px 12px', border: '1px solid #dce4e8', borderRadius: 7, fontSize: 16, letterSpacing: 4 }}
-                />
-              </label>
-            </>
-          )}
-
-          {import.meta.env.DEV && <div style={{ marginTop: 4 }}>
-            <span style={{ fontSize: 11, color: '#778899', display: 'block', marginBottom: 6 }}>
-              Quick demo account:
-            </span>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <span
-                onClick={() => {
-                  setAuthTab('password');
-                  setEmail('manager@demo.local');
-                  setPassword('DemoPass123!');
-                }}
-                style={{
-                  background: '#f1f5f8',
-                  padding: '4px 10px',
-                  borderRadius: 6,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  color: '#147c70',
-                  border: '1px dashed #c0d3e0',
-                }}
-              >
-                Manager: manager@demo.local
-              </span>
-              <span
-                onClick={() => {
-                  setAuthTab('pin');
-                  setPin('1234');
-                }}
-                style={{
-                  background: '#f1f5f8',
-                  padding: '4px 10px',
-                  borderRadius: 6,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  color: '#147c70',
-                  border: '1px dashed #c0d3e0',
-                }}
-              >
-                Cashier PIN: 1234
-              </span>
-            </div>
-          </div>}
-
-          <button
-            type="submit"
-            className="primary"
-            disabled={loading}
-            style={{ width: '100%', padding: 12, marginTop: 10, fontSize: 14 }}
-          >
-            {loading ? 'Authenticating...' : 'Sign In'}
-          </button>
-        </form>
-      </div>
+      </main>
     </div>
   );
 }
