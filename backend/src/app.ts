@@ -18,26 +18,39 @@ import { reportsRouter } from './modules/reports/routes';
 import { settingsRouter } from './modules/settings/routes';
 import { syncRouter } from './modules/sync/routes';
 
-export const app = express();
-app.use(requestLogger);
-app.use(helmet());
-if (env.NODE_ENV === 'production') {
-  app.use(express.static(resolve(__dirname, '../../dashboard/dist')));
+const dashboardPaths = ['/overview', '/sell', '/sales', '/inventory', '/shifts', '/reports', '/settings'];
+
+export function createApp(dashboardDir?: string) {
+  const app = express();
+  app.use(requestLogger);
+  app.use(helmet());
+  if (dashboardDir) {
+    app.use(express.static(dashboardDir));
+    app.get(dashboardPaths, (request, response, next) => {
+      // Some tabs share URLs with API endpoints. Keep JSON as the default for */* requests.
+      response.vary('Accept');
+      if (request.accepts('json', 'html') !== 'html') return next();
+      response.sendFile('index.html', { root: dashboardDir });
+    });
+  }
+  app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((origin) => origin.trim()) }));
+  app.use(express.json());
+  app.use(healthRouter);
+  app.use(authRouter);
+  app.use(platformRouter);
+  app.use(shopsRouter);
+  app.use(productsRouter);
+  app.use(inventoryRouter);
+  app.use(customersRouter);
+  app.use(salesRouter);
+  app.use(shiftsRouter);
+  app.use(reportsRouter);
+  app.use(settingsRouter);
+  app.use(syncRouter);
+  app.use(errorHandler);
+  return app;
 }
-app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((origin) => origin.trim()) }));
-app.use(express.json());
-app.use(healthRouter);
-app.use(authRouter);
-app.use(platformRouter);
-app.use(shopsRouter);
-app.use(productsRouter);
-app.use(inventoryRouter);
-app.use(customersRouter);
-app.use(salesRouter);
-app.use(shiftsRouter);
-app.use(reportsRouter);
-app.use(settingsRouter);
-app.use(syncRouter);
-app.use(errorHandler);
+
+export const app = createApp(env.NODE_ENV === 'production' ? resolve(__dirname, '../../dashboard/dist') : undefined);
 
 

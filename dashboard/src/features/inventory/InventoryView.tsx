@@ -154,7 +154,7 @@ export function InventoryView({
         barcode: newProdBarcode || null,
         costPriceMinor: costMinor,
         sellingPriceMinor: priceMinor,
-        reorderLevel: Number(newProdReorder) || 10,
+        reorderLevel: newProdReorder === '' ? 10 : Number(newProdReorder),
         trackStock: true,
       });
       success(`Product "${newProdName}" added to catalogue.`);
@@ -164,6 +164,7 @@ export function InventoryView({
       setNewProdBarcode('');
       setNewProdCost('');
       setNewProdPrice('');
+      setNewProdReorder('10');
       onRefresh();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to add product';

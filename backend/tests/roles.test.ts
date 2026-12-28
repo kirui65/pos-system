@@ -197,6 +197,42 @@ test('Roles: Cashier is blocked from admin endpoints and cannot read another bra
   assert.equal('reorderLevel' in product, false);
 });
 
+test('Catalogue: managers can add products with opening stock and duplicate barcodes are rejected', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
+  const { businessId, firstShopId } = fixtures;
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: 'Bearer ' + makeShopToken('manager'),
+  };
+  const create = (barcode: string | null) => fetch(baseUrl + '/products', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name: 'Catalogue test', sku: null, barcode, costPriceMinor: 15000, sellingPriceMinor: 15650 }),
+  });
+
+  const created = await create(' 0123456789 ');
+  assert.equal(created.status, 201);
+  const { product } = await created.json();
+  assert.equal(product.barcode, '0123456789');
+  assert.equal(Number(product.sellingPriceMinor), 15650);
+  const retry = await create('0123456789');
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).error.code, 'DUPLICATE_BARCODE');
+
+  const stock = await pool.query(
+    `SELECT sp.shop_id, sl.quantity::int AS quantity FROM shop_products sp
+     JOIN stock_levels sl USING (business_id, product_id, shop_id)
+     WHERE sp.business_id = $1 AND sp.product_id = $2 AND sp.is_available`,
+    [businessId, product.id],
+  );
+  assert.deepEqual(stock.rows, [{ shop_id: firstShopId, quantity: 0 }]);
+  for (const barcode of [null, '']) {
+    const res = await create(barcode);
+    assert.equal(res.status, 201);
+    assert.equal((await res.json()).product.barcode, null);
+  }
+});
+
 test('Roles: User cannot deactivate their own account', async (t) => {
   if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
   const userId = fixtures.userIds.owner;

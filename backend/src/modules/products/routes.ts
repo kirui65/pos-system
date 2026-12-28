@@ -5,10 +5,11 @@ import { pool } from '../../db/pool';
 import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 
+const optionalCode = z.string().trim().max(80).nullish().transform((value) => value || null);
 const productSchema = z.object({
-  name: z.string().min(1).max(160),
-  sku: z.string().max(80).optional(),
-  barcode: z.string().max(80).optional(),
+  name: z.string().trim().min(1).max(160),
+  sku: optionalCode,
+  barcode: optionalCode,
   categoryId: z.string().uuid().nullable().optional(),
   costPriceMinor: z.number().int().nonnegative().default(0),
   sellingPriceMinor: z.number().int().nonnegative(),
@@ -56,39 +57,41 @@ productsRouter.post('/products', requireRoles('owner', 'manager'), async (reques
       throw new HttpError(403, 'FORBIDDEN', 'Only managers can create products.');
     }
     const input = productSchema.parse(request.body);
-    const id = randomUUID();
+    // Save the item, its branch assignment and opening stock as one atomic statement.
     const result = await pool.query(
-      `INSERT INTO products(id, business_id, category_id, name, sku, barcode, cost_price_minor, selling_price_minor, reorder_level, track_stock)
-       VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING id, name, sku, barcode, cost_price_minor AS "costPriceMinor", selling_price_minor AS "sellingPriceMinor", reorder_level AS "reorderLevel", track_stock AS "trackStock"`,
+      `WITH new_product AS (
+         INSERT INTO products(id, business_id, category_id, name, sku, barcode, cost_price_minor, selling_price_minor, reorder_level, track_stock)
+         VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (business_id, barcode) DO NOTHING
+         RETURNING id, business_id, name, sku, barcode, cost_price_minor, selling_price_minor, reorder_level, track_stock
+       ), branch AS (
+         INSERT INTO shop_products(shop_id, product_id, business_id)
+         SELECT $11, id, business_id FROM new_product
+         RETURNING shop_id, product_id, business_id
+       ), opening_stock AS (
+         INSERT INTO stock_levels(shop_id, product_id, business_id, quantity)
+         SELECT shop_id, product_id, business_id, 0 FROM branch
+       )
+       SELECT id, name, sku, barcode, cost_price_minor AS "costPriceMinor", selling_price_minor AS "sellingPriceMinor",
+              reorder_level AS "reorderLevel", track_stock AS "trackStock"
+       FROM new_product`,
       [
-        id,
+        randomUUID(),
         auth.businessId,
         input.categoryId ?? null,
         input.name,
-        input.sku ?? null,
-        input.barcode ?? null,
+        input.sku,
+        input.barcode,
         input.costPriceMinor,
         input.sellingPriceMinor,
         input.reorderLevel,
         input.trackStock,
+        auth.shopId,
       ],
     );
-
-    // Seed initial stock level 0 for this shop
-    await pool.query(
-      `INSERT INTO shop_products(shop_id, product_id, business_id)
-       VALUES($1, $2, $3)
-       ON CONFLICT(shop_id, product_id) DO NOTHING`,
-      [auth.shopId, id, auth.businessId],
-    );
-
-    await pool.query(
-      `INSERT INTO stock_levels(shop_id, product_id, business_id, quantity)
-       VALUES($1, $2, $3, 0)
-       ON CONFLICT DO NOTHING`,
-      [auth.shopId, id, auth.businessId],
-    );
+    if (!result.rowCount) {
+      throw new HttpError(409, 'DUPLICATE_BARCODE', 'A product with this barcode already exists in this business.');
+    }
 
     response.status(201).json({ product: { ...result.rows[0], stockQuantity: 0 } });
   } catch (error) { next(error); }

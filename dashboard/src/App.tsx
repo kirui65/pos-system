@@ -252,6 +252,7 @@ function DashboardInner() {
     const logout = refreshToken ? api.auth.logout(refreshToken) : Promise.resolve();
     localStorage.removeItem('pos_access_token');
     localStorage.removeItem('pos_refresh_token');
+    window.history.replaceState(null, '', '/');
     setAuthModalOpen(true);
     await logout.catch(() => error('Signed out locally. The server could not be reached.'));
   };
@@ -275,8 +276,9 @@ function DashboardInner() {
   if (authModalOpen) {
     return (
       <AuthModal
-        onSuccess={() => window.location.reload()}
+        onSuccess={() => window.location.replace('/')}
         onPlatformSuccess={() => {
+          window.history.replaceState(null, '', '/');
           setAuthModalOpen(false);
           setPlatformMode(true);
         }}

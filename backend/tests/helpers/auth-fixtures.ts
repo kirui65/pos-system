@@ -151,9 +151,9 @@ export async function createAuthFixtures(): Promise<AuthFixtures> {
 export async function removeAuthFixtures(fixtures: AuthFixtures): Promise<void> {
   await pool.query('DELETE FROM super_admins WHERE id = $1', [fixtures.platformAdminId]);
   await pool.query('DELETE FROM sales WHERE business_id = $1', [fixtures.businessId]);
-  await pool.query('DELETE FROM stock_levels WHERE product_id = $1', [fixtures.productId]);
-  await pool.query('DELETE FROM shop_products WHERE product_id = $1', [fixtures.productId]);
-  await pool.query('DELETE FROM products WHERE id = $1', [fixtures.productId]);
+  await pool.query('DELETE FROM stock_levels WHERE business_id = $1', [fixtures.businessId]);
+  await pool.query('DELETE FROM shop_products WHERE business_id = $1', [fixtures.businessId]);
+  await pool.query('DELETE FROM products WHERE business_id = $1', [fixtures.businessId]);
   await pool.query('DELETE FROM sales WHERE business_id = $1', [fixtures.otherBusinessId]);
   await pool.query('DELETE FROM devices WHERE id = $1', [fixtures.otherDeviceId]);
   await pool.query('DELETE FROM users WHERE business_id = $1', [fixtures.otherBusinessId]);
