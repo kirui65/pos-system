@@ -10,6 +10,7 @@ import {
   DailyTrendPoint,
   TopProductItem,
   StaffMember,
+  CreateStaffPayload,
   User,
 } from '../types';
 
@@ -148,6 +149,11 @@ export const api = {
         body: JSON.stringify(data),
       }),
     staff: () => request<{ staff: StaffMember[] }>('/staff'),
+    createStaff: (data: CreateStaffPayload) =>
+      request<{ member: StaffMember }>('/staff', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
   },
 
   // Offline Sync

@@ -1,21 +1,43 @@
-import React, { useState } from 'react';
-import { Badge } from '../../components/ui/Badge';
-import { Store, Users } from '../../components/ui/Icon';
-import { Shop, StaffMember } from '../../types';
+import React, { useMemo, useState } from 'react';
+import { Badge, BadgeVariant } from '../../components/ui/Badge';
+import { Plus, Store, Users } from '../../components/ui/Icon';
+import { Shop, StaffMember, User } from '../../types';
 import { api } from '../../services/api';
 import { useToast } from '../../components/ui/Toast';
+import { CreateStaffModal } from './CreateStaffModal';
 
 interface SettingsViewProps {
+  currentUser: User | null;
+  shops: Shop[];
   currentShop: Shop | null;
   staffList: StaffMember[];
   onUpdateShop: (shop: Shop) => void;
+  onStaffCreated: (member: StaffMember) => void;
   onOpenShopModal: () => void;
 }
 
+function getRoleMeta(role: string): { label: string; variant: BadgeVariant } {
+  switch (role.toLowerCase()) {
+    case 'owner':
+      return { label: 'OWNER', variant: 'success' };
+    case 'manager':
+      return { label: 'ADMIN', variant: 'success' };
+    case 'cashier':
+      return { label: 'CASHIER', variant: 'info' };
+    case 'stock_clerk':
+      return { label: 'STOCK CLERK', variant: 'neutral' };
+    default:
+      return { label: role.toUpperCase(), variant: 'default' };
+  }
+}
+
 export function SettingsView({
+  currentUser,
+  shops,
   currentShop,
   staffList,
   onUpdateShop,
+  onStaffCreated,
   onOpenShopModal,
 }: SettingsViewProps) {
   const { success, error } = useToast();
@@ -29,6 +51,14 @@ export function SettingsView({
     ((currentShop?.taxRateBps ?? 0) / 100).toString()
   );
   const [saving, setSaving] = useState(false);
+  const [createStaffOpen, setCreateStaffOpen] = useState(false);
+
+  const isOwner = currentUser?.role?.toLowerCase() === 'owner';
+
+  const shopNamesById = useMemo(
+    () => new Map(shops.map((shop) => [shop.id, shop.name])),
+    [shops],
+  );
 
   const handleSaveShopSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,50 +200,99 @@ export function SettingsView({
 
         {/* Authorized Staff & Roles */}
         <div className="panel" style={{ background: '#ffffff', borderRadius: 12, padding: 24, border: '1px solid #e3e8ec', display: 'flex', flexDirection: 'column' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
             <div>
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#13283b' }}>
                 Authorized Staff
               </h3>
               <p style={{ margin: '2px 0 0', fontSize: 12, color: '#7a8a97' }}>
-                Assigned team members at this location
+                Team members across your business
               </p>
             </div>
-            <Users size={18} color="#8898a6" />
+            {isOwner ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setCreateStaffOpen(true)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '8px 12px',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Plus size={14} />
+                Add Staff
+              </button>
+            ) : (
+              <Users size={18} color="#8898a6" />
+            )}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
-            {displayStaff.map((st) => (
-              <div
-                key={st.id}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '12px 14px',
-                  background: '#f8fafc',
-                  border: '1px solid #edf2f5',
-                  borderRadius: 8,
-                }}
-              >
-                <div>
-                  <strong style={{ fontSize: 13, color: '#13283b', display: 'block' }}>{st.fullName}</strong>
-                  <small style={{ fontSize: 11, color: '#7a8a97' }}>
-                    {st.email ? st.email : '4-Digit PIN Access'}
-                  </small>
+            {displayStaff.map((st) => {
+              const roleMeta = getRoleMeta(st.role);
+              const isAllShops = st.role.toLowerCase() === 'owner' || st.role.toLowerCase() === 'manager';
+              const branchLabel = isAllShops
+                ? 'All branches'
+                : st.shopIds && st.shopIds.length > 0
+                ? st.shopIds.map((id) => shopNamesById.get(id)).filter(Boolean).join(', ')
+                : null;
+
+              return (
+                <div
+                  key={st.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                    padding: '12px 14px',
+                    background: '#f8fafc',
+                    border: '1px solid #edf2f5',
+                    borderRadius: 8,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <strong style={{ fontSize: 13, color: '#13283b', display: 'block' }}>{st.fullName}</strong>
+                    <small style={{ fontSize: 11, color: '#7a8a97', display: 'block' }}>
+                      {st.email ? st.email : 'Security PIN Access'}
+                      {branchLabel ? ` · ${branchLabel}` : ''}
+                    </small>
+                  </div>
+                  <Badge variant={roleMeta.variant} style={{ flexShrink: 0 }}>
+                    {roleMeta.label}
+                  </Badge>
                 </div>
-                <Badge variant={st.role.toLowerCase() === 'manager' ? 'success' : 'info'}>
-                  {st.role.toUpperCase()}
-                </Badge>
+              );
+            })}
+            {!displayStaff.length && (
+              <div className="empty" style={{ padding: '24px 12px', fontSize: 12 }}>
+                No staff accounts found yet.
               </div>
-            ))}
+            )}
           </div>
 
           <div style={{ marginTop: 'auto', paddingTop: 16, borderTop: '1px solid #edf2f5', fontSize: 11, color: '#8898a6' }}>
-            Note: Managers have full administrative authority across all shop locations and reports.
+            {isOwner
+              ? 'As owner, you can create admin (manager) accounts with email sign-in and cashier accounts with PIN sign-in.'
+              : 'Only the business owner can create new admin or cashier accounts.'}
           </div>
         </div>
       </div>
+
+      {isOwner && (
+        <CreateStaffModal
+          isOpen={createStaffOpen}
+          shops={shops}
+          currentShop={currentShop}
+          onClose={() => setCreateStaffOpen(false)}
+          onCreated={onStaffCreated}
+        />
+      )}
     </div>
   );
 }

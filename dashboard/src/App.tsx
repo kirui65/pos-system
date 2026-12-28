@@ -276,9 +276,12 @@ function DashboardInner() {
 
           {activeTab === 'settings' && (
             <SettingsView
+              currentUser={user}
+              shops={shops}
               currentShop={currentShop}
               staffList={staffList}
               onUpdateShop={(updated) => setCurrentShop(updated)}
+              onStaffCreated={(member) => setStaffList((prev) => [...prev, member])}
               onOpenShopModal={() => setShopModalOpen(true)}
             />
           )}

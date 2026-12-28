@@ -4,7 +4,7 @@ export interface User {
   id: string;
   fullName: string;
   email: string | null;
-  role: 'manager' | 'cashier' | string;
+  role: 'owner' | 'manager' | 'cashier' | 'stock_clerk' | string;
   businessId?: string;
   shopId?: string;
 }
@@ -146,6 +146,18 @@ export interface StaffMember {
   fullName: string;
   email: string | null;
   phone: string | null;
-  role: string;
+  role: 'owner' | 'manager' | 'cashier' | 'stock_clerk' | string;
   isActive: boolean;
+  createdAt?: string;
+  shopIds?: string[];
+}
+
+export interface CreateStaffPayload {
+  fullName: string;
+  role: 'manager' | 'cashier';
+  email?: string;
+  phone?: string;
+  password?: string;
+  pin?: string;
+  shopIds?: string[];
 }
