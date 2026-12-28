@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 
 const updateShopSchema = z.object({
@@ -52,7 +52,7 @@ const createStaffSchema = z
 export const settingsRouter = Router();
 settingsRouter.use(authenticate);
 
-settingsRouter.get('/settings', async (_request, response, next) => {
+settingsRouter.get('/settings', requireRoles('owner', 'manager'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
     const [bizRes, shopRes] = await Promise.all([
@@ -71,7 +71,7 @@ settingsRouter.get('/settings', async (_request, response, next) => {
   } catch (error) { next(error); }
 });
 
-settingsRouter.patch('/settings/shop', async (request, response, next) => {
+settingsRouter.patch('/settings/shop', requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     if (!['owner', 'manager'].includes(auth.role)) {
@@ -106,7 +106,7 @@ settingsRouter.patch('/settings/shop', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-settingsRouter.get('/staff', async (_request, response, next) => {
+settingsRouter.get('/staff', requireRoles('owner', 'manager'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
     if (!['owner', 'manager'].includes(auth.role)) {
@@ -141,7 +141,7 @@ settingsRouter.get('/staff', async (_request, response, next) => {
   } catch (error) { next(error); }
 });
 
-settingsRouter.post('/staff', async (request, response, next) => {
+settingsRouter.post('/staff', requireRoles('owner'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     if (auth.role !== 'owner') {
@@ -269,7 +269,7 @@ const updateStaffStatusSchema = z.object({
   isActive: z.boolean(),
 });
 
-settingsRouter.patch('/staff/:id/status', async (request, response, next) => {
+settingsRouter.patch('/staff/:id/status', requireRoles('owner', 'manager'), async (request, response, next) => {
   let client;
   try {
     const auth = authContext(response);

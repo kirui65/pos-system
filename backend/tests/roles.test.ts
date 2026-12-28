@@ -5,16 +5,21 @@ import { Server } from 'http';
 import { app } from '../src/app';
 import { env } from '../src/config/env';
 import { createPlatformToken, createToken } from '../src/utils/tokens';
+import { pool } from '../src/db/pool';
+import { AuthFixtures, createAuthFixtures, removeAuthFixtures } from './helpers/auth-fixtures';
 
 let server: Server;
 let baseUrl: string;
+let fixtures: AuthFixtures | null = null;
+const registeredBusinessIds: string[] = [];
 
-function makeShopToken(role: string, userId = randomUUID()) {
+function makeShopToken(role: string, userId?: string) {
+  const resolvedUserId = userId ?? fixtures?.userIds[role] ?? randomUUID();
   return createToken(
     {
-      userId,
-      businessId: randomUUID(),
-      shopId: randomUUID(),
+      userId: resolvedUserId,
+      businessId: fixtures?.businessId ?? randomUUID(),
+      shopId: fixtures?.firstShopId ?? randomUUID(),
       role,
       type: 'access',
     },
@@ -25,13 +30,24 @@ function makeShopToken(role: string, userId = randomUUID()) {
 
 function makePlatformToken() {
   return createPlatformToken(
-    { adminId: randomUUID(), email: 'platform@pos.local' },
+    {
+      adminId: fixtures?.platformAdminId ?? randomUUID(),
+      email: fixtures ? `platform-${fixtures.platformAdminId}@test.invalid` : 'platform@pos.local',
+    },
     env.JWT_ACCESS_SECRET,
     300,
   );
 }
 
 before(async () => {
+  let databaseReady = false;
+  try {
+    await pool.query('SELECT 1 FROM businesses LIMIT 1');
+    databaseReady = true;
+  } catch {
+    fixtures = null;
+  }
+  if (databaseReady) fixtures = await createAuthFixtures();
   await new Promise<void>((resolve) => {
     server = app.listen(0, () => {
       const address = server.address();
@@ -47,6 +63,16 @@ after(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
+  for (const businessId of registeredBusinessIds) {
+    await pool.query(
+      'DELETE FROM refresh_tokens WHERE user_id IN (SELECT id FROM users WHERE business_id = $1)',
+      [businessId],
+    );
+    await pool.query('DELETE FROM users WHERE business_id = $1', [businessId]);
+    await pool.query('DELETE FROM shops WHERE business_id = $1', [businessId]);
+    await pool.query('DELETE FROM businesses WHERE id = $1', [businessId]);
+  }
+  if (fixtures) await removeAuthFixtures(fixtures);
 });
 
 test('Roles: Platform owner token cannot access shop sales, products, or stock routes', async () => {
@@ -85,6 +111,25 @@ test('Roles: Shop user tokens cannot access platform owner routes', async () => 
     const resList = await fetch(`${baseUrl}/platform/shops`, { headers });
     assert.equal(resList.status, 401, `Role ${role} should be rejected on GET /platform/shops`);
 
+    const resCreateShop = await fetch(`${baseUrl}/platform/shops`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ businessName: 'Blocked', shopName: 'Blocked' }),
+    });
+    assert.equal(resCreateShop.status, 401, `Role ${role} should be rejected on POST /platform/shops`);
+
+    const resCreateAdmin = await fetch(`${baseUrl}/platform/admins`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        businessId: randomUUID(),
+        fullName: 'Blocked Admin',
+        email: 'blocked@example.test',
+        password: 'StrongPassword1!',
+      }),
+    });
+    assert.equal(resCreateAdmin.status, 401, `Role ${role} should be rejected on POST /platform/admins`);
+
     const resSuspend = await fetch(`${baseUrl}/platform/shops/${shopId}/status`, {
       method: 'PATCH',
       headers,
@@ -101,10 +146,11 @@ test('Roles: Shop user tokens cannot access platform owner routes', async () => 
   }
 });
 
-test('Roles: Cashier is blocked from stock changes, voids, refunds, reports, and staff management', async () => {
+test('Roles: Cashier is blocked from admin endpoints and cannot read another branch sale', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
   const headers = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${makeShopToken('cashier')}`,
+    Authorization: `Bearer ${makeShopToken('cashier', fixtures.userIds.cashier)}`,
   };
   const someId = randomUUID();
 
@@ -115,7 +161,11 @@ test('Roles: Cashier is blocked from stock changes, voids, refunds, reports, and
     ['POST', `/sales/${someId}/refund`, { reason: 'Attempted refund' }],
     ['GET', '/reports/summary'],
     ['GET', '/staff'],
+    ['GET', '/shops'],
+    ['GET', '/inventory'],
+    ['GET', '/inventory/low-stock'],
     ['PATCH', `/staff/${someId}/status`, { isActive: false }],
+    ['POST', '/auth/switch-shop', { shopId: fixtures.secondShopId }],
   ];
 
   for (const [method, path, body] of forbiddenRequests) {
@@ -128,10 +178,28 @@ test('Roles: Cashier is blocked from stock changes, voids, refunds, reports, and
     const data = (await res.json()) as { error: { code: string } };
     assert.equal(data.error.code, 'FORBIDDEN');
   }
+
+  const otherBranchSale = await fetch(`${baseUrl}/sales/${fixtures.crossShopSaleId}`, { headers });
+  assert.equal(otherBranchSale.status, 404);
+  const otherBusinessSale = await fetch(`${baseUrl}/sales/${fixtures.otherSaleId}`, { headers });
+  assert.equal(otherBusinessSale.status, 404);
+
+  const productsResponse = await fetch(`${baseUrl}/products`, { headers });
+  assert.equal(productsResponse.status, 200);
+  const productsData = (await productsResponse.json()) as {
+    products: Array<Record<string, unknown> & { id: string; sellingPriceMinor: number; stockQuantity: number }>;
+  };
+  const product = productsData.products.find((item) => item.id === fixtures.productId);
+  assert.ok(product);
+  assert.equal(Number(product.sellingPriceMinor), 400);
+  assert.equal(Number(product.stockQuantity), 7);
+  assert.equal('costPriceMinor' in product, false);
+  assert.equal('reorderLevel' in product, false);
 });
 
-test('Roles: User cannot deactivate their own account', async () => {
-  const userId = randomUUID();
+test('Roles: User cannot deactivate their own account', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
+  const userId = fixtures.userIds.owner;
   const res = await fetch(`${baseUrl}/staff/${userId}/status`, {
     method: 'PATCH',
     headers: {
@@ -145,7 +213,39 @@ test('Roles: User cannot deactivate their own account', async () => {
   assert.equal(data.error.code, 'CANNOT_DEACTIVATE_SELF');
 });
 
-test('Roles: Platform endpoints validate inputs', async () => {
+test('Roles: Existing sessions stop working after user or shop deactivation', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
+  const headers = {
+    Authorization: `Bearer ${makeShopToken('cashier', fixtures.userIds.cashier)}`,
+  };
+
+  await pool.query('UPDATE users SET is_active = false WHERE id = $1', [fixtures.userIds.cashier]);
+  try {
+    const inactiveUserResponse = await fetch(`${baseUrl}/auth/me`, { headers });
+    assert.equal(inactiveUserResponse.status, 401);
+  } finally {
+    await pool.query('UPDATE users SET is_active = true WHERE id = $1', [fixtures.userIds.cashier]);
+  }
+
+  await pool.query("UPDATE shops SET is_active = false WHERE id = $1", [fixtures.firstShopId]);
+  try {
+    const inactiveShopResponse = await fetch(`${baseUrl}/auth/me`, { headers });
+    assert.equal(inactiveShopResponse.status, 403);
+  } finally {
+    await pool.query('UPDATE shops SET is_active = true WHERE id = $1', [fixtures.firstShopId]);
+  }
+
+  await pool.query("UPDATE businesses SET status = 'suspended' WHERE id = $1", [fixtures.businessId]);
+  try {
+    const suspendedBusinessResponse = await fetch(`${baseUrl}/auth/me`, { headers });
+    assert.equal(suspendedBusinessResponse.status, 403);
+  } finally {
+    await pool.query("UPDATE businesses SET status = 'active' WHERE id = $1", [fixtures.businessId]);
+  }
+});
+
+test('Roles: Platform endpoints validate inputs', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
   const headers = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${makePlatformToken()}`,
@@ -163,4 +263,46 @@ test('Roles: Platform endpoints validate inputs', async () => {
     body: JSON.stringify({ password: 'short' }),
   });
   assert.equal(resShortPwd.status, 400);
+});
+
+test('Roles: Platform owner can register a shop and create its admin account', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${makePlatformToken()}`,
+  };
+  const shopResponse = await fetch(`${baseUrl}/platform/shops`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ businessName: 'Platform registration test', shopName: 'First branch' }),
+  });
+  assert.equal(shopResponse.status, 201);
+  const shopData = (await shopResponse.json()) as {
+    shop: { id: string; businessId: string };
+  };
+  registeredBusinessIds.push(shopData.shop.businessId);
+
+  const secondBranchResponse = await fetch(`${baseUrl}/platform/shops`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ businessId: shopData.shop.businessId, shopName: 'Second branch' }),
+  });
+  assert.equal(secondBranchResponse.status, 201);
+  const secondBranchData = (await secondBranchResponse.json()) as { shop: { businessId: string } };
+  assert.equal(secondBranchData.shop.businessId, shopData.shop.businessId);
+
+  const adminResponse = await fetch(`${baseUrl}/platform/admins`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      businessId: shopData.shop.businessId,
+      fullName: 'Created Admin',
+      email: `admin-${shopData.shop.businessId}@test.invalid`,
+      password: 'StrongPassword1!',
+    }),
+  });
+  assert.equal(adminResponse.status, 201);
+  const adminData = (await adminResponse.json()) as { admin: { role: string; businessId: string } };
+  assert.equal(adminData.admin.role, 'owner');
+  assert.equal(adminData.admin.businessId, shopData.shop.businessId);
 });

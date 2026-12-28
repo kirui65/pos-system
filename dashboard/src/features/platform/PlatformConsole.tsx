@@ -26,6 +26,12 @@ export function PlatformConsole({ onLogout }: PlatformConsoleProps) {
   const [shops, setShops] = useState<PlatformShop[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyShopId, setBusyShopId] = useState<string | null>(null);
+  const [shopFormOpen, setShopFormOpen] = useState(false);
+  const [adminFormOpen, setAdminFormOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [shopForm, setShopForm] = useState({ businessId: '', businessName: '', shopName: '', address: '', phone: '' });
+  const [adminForm, setAdminForm] = useState({ businessId: '', fullName: '', email: '', password: '' });
 
   const [resetTarget, setResetTarget] = useState<PlatformShopAdmin | null>(null);
   const [newPassword, setNewPassword] = useState('');
@@ -96,10 +102,56 @@ export function PlatformConsole({ onLogout }: PlatformConsoleProps) {
     }
   };
 
+  const handleCreateShop = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setCreateError(null);
+    try {
+      setCreating(true);
+      const { businessId, businessName, ...details } = shopForm;
+      const { shop } = await api.platform.createShop({
+        ...details,
+        ...(businessId ? { businessId } : { businessName }),
+      });
+      setShops((previous) => [...previous, shop]);
+      setShopFormOpen(false);
+      setShopForm({ businessId: '', businessName: '', shopName: '', address: '', phone: '' });
+      success(`${shop.name} registered.`);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Could not register the shop.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleCreateAdmin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setCreateError(null);
+    try {
+      setCreating(true);
+      const { admin: newAdmin } = await api.platform.createAdmin(adminForm);
+      setShops((previous) => previous.map((shop) => (
+        shop.businessId === newAdmin.businessId
+          ? { ...shop, admins: [...shop.admins, newAdmin] }
+          : shop
+      )));
+      setAdminFormOpen(false);
+      setAdminForm({ businessId: '', fullName: '', email: '', password: '' });
+      success(`Admin account created for ${newAdmin.email}.`);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Could not create the admin account.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const handleSignOut = () => {
     localStorage.removeItem('pos_platform_token');
     onLogout();
   };
+
+  const businesses = Array.from(
+    new Map(shops.map((shop) => [shop.businessId, { id: shop.businessId, name: shop.businessName }])).values(),
+  );
 
   return (
     <div style={{ minHeight: '100vh', background: '#f4f7f9' }}>
@@ -128,6 +180,25 @@ export function PlatformConsole({ onLogout }: PlatformConsoleProps) {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button
+            type="button"
+            onClick={() => { setCreateError(null); setShopFormOpen(true); }}
+            style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid #2b5474', background: '#183c5b', color: '#e5eef5', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+          >
+            Register Shop
+          </button>
+          <button
+            type="button"
+            disabled={!businesses.length}
+            onClick={() => {
+              setCreateError(null);
+              setAdminForm((form) => ({ ...form, businessId: businesses[0]?.id ?? '' }));
+              setAdminFormOpen(true);
+            }}
+            style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid #2b5474', background: '#183c5b', color: '#e5eef5', fontSize: 12, fontWeight: 600, cursor: businesses.length ? 'pointer' : 'not-allowed' }}
+          >
+            Create Admin
+          </button>
           <button
             type="button"
             onClick={loadData}
@@ -188,7 +259,7 @@ export function PlatformConsole({ onLogout }: PlatformConsoleProps) {
         >
           <ShieldCheck size={17} />
           <span>
-            Platform owner access is isolated from store operations: you can suspend or reactivate shops and reset admin passwords, but cannot sell or edit shop products or sales.
+            Platform owner access is isolated from store operations: register shops, create or reset admin accounts, and suspend or reactivate shops. Platform owners cannot sell or edit shop products or sales.
           </span>
         </div>
 
@@ -334,6 +405,70 @@ export function PlatformConsole({ onLogout }: PlatformConsoleProps) {
           </div>
         )}
       </div>
+
+      {shopFormOpen && (
+        <Modal
+          isOpen={shopFormOpen}
+          onClose={() => setShopFormOpen(false)}
+          title="Register Shop"
+          subtitle="Add a branch to an existing business or register a new business."
+          maxWidth={480}
+        >
+          <form onSubmit={handleCreateShop} className="auth-form">
+            {createError && <div className="auth-alert" role="alert"><AlertCircle size={16} /><span>{createError}</span></div>}
+            <label className="auth-field">Existing business (optional)
+              <select value={shopForm.businessId} onChange={(event) => setShopForm({ ...shopForm, businessId: event.target.value })}>
+                <option value="">Register a new business</option>
+                {businesses.map((business) => <option key={business.id} value={business.id}>{business.name}</option>)}
+              </select>
+            </label>
+            {!shopForm.businessId && (
+              <label className="auth-field">New business name
+                <input required maxLength={160} value={shopForm.businessName} onChange={(event) => setShopForm({ ...shopForm, businessName: event.target.value })} />
+              </label>
+            )}
+            <label className="auth-field">First branch name
+              <input required maxLength={160} value={shopForm.shopName} onChange={(event) => setShopForm({ ...shopForm, shopName: event.target.value })} />
+            </label>
+            <label className="auth-field">Address (optional)
+              <input maxLength={250} value={shopForm.address} onChange={(event) => setShopForm({ ...shopForm, address: event.target.value })} />
+            </label>
+            <label className="auth-field">Phone (optional)
+              <input maxLength={40} value={shopForm.phone} onChange={(event) => setShopForm({ ...shopForm, phone: event.target.value })} />
+            </label>
+            <button type="submit" className="auth-submit" disabled={creating}>{creating ? 'Registering…' : 'Register Shop'}</button>
+          </form>
+        </Modal>
+      )}
+
+      {adminFormOpen && (
+        <Modal
+          isOpen={adminFormOpen}
+          onClose={() => setAdminFormOpen(false)}
+          title="Create Admin Account"
+          subtitle="Create a shop owner login for an active business."
+          maxWidth={480}
+        >
+          <form onSubmit={handleCreateAdmin} className="auth-form">
+            {createError && <div className="auth-alert" role="alert"><AlertCircle size={16} /><span>{createError}</span></div>}
+            <label className="auth-field">Business
+              <select required value={adminForm.businessId} onChange={(event) => setAdminForm({ ...adminForm, businessId: event.target.value })}>
+                {businesses.map((business) => <option key={business.id} value={business.id}>{business.name}</option>)}
+              </select>
+            </label>
+            <label className="auth-field">Full name
+              <input required maxLength={120} value={adminForm.fullName} onChange={(event) => setAdminForm({ ...adminForm, fullName: event.target.value })} />
+            </label>
+            <label className="auth-field">Email
+              <input required type="email" maxLength={254} value={adminForm.email} onChange={(event) => setAdminForm({ ...adminForm, email: event.target.value })} />
+            </label>
+            <label className="auth-field">Temporary password (8+ characters)
+              <input required type="password" minLength={8} maxLength={128} autoComplete="new-password" value={adminForm.password} onChange={(event) => setAdminForm({ ...adminForm, password: event.target.value })} />
+            </label>
+            <button type="submit" className="auth-submit" disabled={creating}>{creating ? 'Creating…' : 'Create Admin'}</button>
+          </form>
+        </Modal>
+      )}
 
       {resetTarget && (
         <Modal

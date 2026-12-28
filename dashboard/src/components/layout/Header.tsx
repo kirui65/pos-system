@@ -6,6 +6,7 @@ interface HeaderProps {
   currentShift: Shift | null;
   onOpenMobileMenu: () => void;
   onOpenShopModal: () => void;
+  canSwitchShop: boolean;
 }
 
 export function Header({
@@ -13,6 +14,7 @@ export function Header({
   currentShift,
   onOpenMobileMenu,
   onOpenShopModal,
+  canSwitchShop,
 }: HeaderProps) {
   const currentDate = new Date().toLocaleDateString('en-GB', {
     weekday: 'short',
@@ -28,7 +30,14 @@ export function Header({
           ☰
         </button>
         <span style={{ fontSize: 13, color: '#556677' }}>
-          Branch: <strong onClick={onOpenShopModal} style={{ color: '#147c70', cursor: 'pointer', textDecoration: 'underline' }}>{currentShop?.name || 'Select shop'}</strong>
+          Branch: <strong
+            onClick={canSwitchShop ? onOpenShopModal : undefined}
+            style={{
+              color: '#147c70',
+              cursor: canSwitchShop ? 'pointer' : 'default',
+              textDecoration: canSwitchShop ? 'underline' : 'none',
+            }}
+          >{currentShop?.name || 'Select shop'}</strong>
         </span>
         <i>|</i>
         <span style={{ fontSize: 12, color: '#8898a6' }}>{currentDate}</span>

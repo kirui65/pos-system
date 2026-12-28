@@ -414,6 +414,18 @@
   color: #243647;
 }
 
+.auth-form .auth-field > input,
+.auth-form .auth-field > select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 13px;
+  border: 1px solid #d5dfe6;
+  border-radius: 10px;
+  background: #fbfcfd;
+  color: #13283b;
+  font: 500 13.5px 'DM Sans', sans-serif;
+}
+
 .auth-label-row {
   display: flex;
   align-items: baseline;

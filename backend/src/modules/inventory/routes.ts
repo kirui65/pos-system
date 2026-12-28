@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 
 const adjustInventorySchema = z.object({
@@ -15,23 +15,28 @@ const adjustInventorySchema = z.object({
 export const inventoryRouter = Router();
 inventoryRouter.use(authenticate);
 
-inventoryRouter.get('/inventory', async (_request, response, next) => {
+inventoryRouter.get('/inventory', requireRoles('owner', 'manager'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
+    const costColumn = auth.role === 'cashier' ? '' : 'p.cost_price_minor AS "costPriceMinor",';
     const result = await pool.query(
       `SELECT
          p.id,
          p.name,
          p.sku,
          p.barcode,
-         p.cost_price_minor AS "costPriceMinor",
+         ${costColumn}
          p.selling_price_minor AS "sellingPriceMinor",
          COALESCE(sl.quantity, 0) AS quantity,
          p.reorder_level AS "reorderLevel",
          p.track_stock AS "trackStock"
        FROM products p
-       LEFT JOIN stock_levels sl ON sl.product_id = p.id AND sl.shop_id = $1
-       WHERE p.business_id = $2 AND p.deleted_at IS NULL
+       LEFT JOIN stock_levels sl ON sl.product_id = p.id AND sl.shop_id = $1 AND sl.business_id = $2
+       WHERE p.business_id = $2 AND p.is_active = true AND p.deleted_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM shop_products sp
+           WHERE sp.shop_id = $1 AND sp.product_id = p.id AND sp.is_available = true
+         )
        ORDER BY p.name`,
       [auth.shopId, auth.businessId],
     );
@@ -39,7 +44,7 @@ inventoryRouter.get('/inventory', async (_request, response, next) => {
   } catch (error) { next(error); }
 });
 
-inventoryRouter.get('/inventory/low-stock', async (_request, response, next) => {
+inventoryRouter.get('/inventory/low-stock', requireRoles('owner', 'manager'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
     const result = await pool.query(
@@ -51,7 +56,11 @@ inventoryRouter.get('/inventory/low-stock', async (_request, response, next) => 
          p.reorder_level AS "reorderLevel"
        FROM products p
        LEFT JOIN stock_levels sl ON sl.product_id = p.id AND sl.shop_id = $1
-       WHERE p.business_id = $2 AND p.track_stock = true AND p.deleted_at IS NULL
+       WHERE p.business_id = $2 AND p.is_active = true AND p.track_stock = true AND p.deleted_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM shop_products sp
+           WHERE sp.shop_id = $1 AND sp.product_id = p.id AND sp.is_available = true
+         )
          AND COALESCE(sl.quantity, 0) <= p.reorder_level
        ORDER BY quantity, p.name`,
       [auth.shopId, auth.businessId],
@@ -60,7 +69,7 @@ inventoryRouter.get('/inventory/low-stock', async (_request, response, next) => 
   } catch (error) { next(error); }
 });
 
-inventoryRouter.get('/inventory/movements', async (_request, response, next) => {
+inventoryRouter.get('/inventory/movements', requireRoles('owner', 'manager'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
     const result = await pool.query(
@@ -85,7 +94,7 @@ inventoryRouter.get('/inventory/movements', async (_request, response, next) => 
   } catch (error) { next(error); }
 });
 
-inventoryRouter.post('/inventory/adjust', async (request, response, next) => {
+inventoryRouter.post('/inventory/adjust', requireRoles('owner', 'manager'), async (request, response, next) => {
   let client;
   try {
     const auth = authContext(response);
@@ -99,8 +108,14 @@ inventoryRouter.post('/inventory/adjust', async (request, response, next) => {
 
     // 1. Verify product belongs to tenant
     const prodResult = await client.query<{ id: string; cost_price_minor: string }>(
-      'SELECT id, cost_price_minor FROM products WHERE id = $1 AND business_id = $2 AND deleted_at IS NULL',
-      [input.productId, auth.businessId],
+      `SELECT p.id, p.cost_price_minor
+       FROM products p
+       WHERE p.id = $1 AND p.business_id = $2 AND p.deleted_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM shop_products sp
+           WHERE sp.product_id = p.id AND sp.shop_id = $3 AND sp.is_available = true
+         )`,
+      [input.productId, auth.businessId, auth.shopId],
     );
     const prod = prodResult.rows[0];
     if (!prod) throw new HttpError(404, 'PRODUCT_NOT_FOUND', 'Product not found.');

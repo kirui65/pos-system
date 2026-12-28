@@ -7,6 +7,7 @@ import {
   Settings,
   Store,
   LogOut,
+  ShoppingBag,
 } from '../ui/Icon';
 import { Tab, User, Shop } from '../../types';
 
@@ -31,14 +32,22 @@ export function Sidebar({
   isOpenMobile,
   onCloseMobile,
 }: SidebarProps) {
-  const navItems = [
-    { id: 'overview' as Tab, label: 'Overview', icon: <TrendingUp size={18} /> },
-    { id: 'sales' as Tab, label: 'Sales Ledger', icon: <Receipt size={18} /> },
-    { id: 'inventory' as Tab, label: 'Inventory & Stock', icon: <Package size={18} /> },
-    { id: 'shifts' as Tab, label: 'Shifts & Till', icon: <Clock size={18} /> },
-    { id: 'reports' as Tab, label: 'Reports & Branches', icon: <BarChart3 size={18} /> },
-    { id: 'settings' as Tab, label: 'Settings & Staff', icon: <Settings size={18} /> },
-  ];
+  const isCashier = user?.role?.toLowerCase() === 'cashier';
+  const navItems = isCashier
+    ? [
+        { id: 'sell' as Tab, label: 'Sell', icon: <ShoppingBag size={18} /> },
+        { id: 'sales' as Tab, label: 'My Sales', icon: <Receipt size={18} /> },
+        { id: 'shifts' as Tab, label: 'Shifts & Till', icon: <Clock size={18} /> },
+      ]
+    : [
+        { id: 'overview' as Tab, label: 'Overview', icon: <TrendingUp size={18} /> },
+        { id: 'sell' as Tab, label: 'Sell', icon: <ShoppingBag size={18} /> },
+        { id: 'sales' as Tab, label: 'Sales Ledger', icon: <Receipt size={18} /> },
+        { id: 'inventory' as Tab, label: 'Inventory & Stock', icon: <Package size={18} /> },
+        { id: 'shifts' as Tab, label: 'Shifts & Till', icon: <Clock size={18} /> },
+        { id: 'reports' as Tab, label: 'Reports & Branches', icon: <BarChart3 size={18} /> },
+        { id: 'settings' as Tab, label: 'Settings & Staff', icon: <Settings size={18} /> },
+      ];
 
   return (
     <aside className={`sidebar ${isOpenMobile ? 'open' : ''}`}>
@@ -50,14 +59,14 @@ export function Sidebar({
       {/* Shop Location Pill */}
       <div
         className="shop"
-        onClick={onOpenShopModal}
-        style={{ cursor: 'pointer', transition: 'background 0.15s ease' }}
-        title="Click to switch active branch location"
+        onClick={isCashier ? undefined : onOpenShopModal}
+        style={{ cursor: isCashier ? 'default' : 'pointer', transition: 'background 0.15s ease' }}
+        title={isCashier ? 'Assigned branch' : 'Click to switch active branch location'}
       >
         <Store size={18} color="#61d6b5" />
         <div>
           <strong>{currentShop?.name || 'Select shop'}</strong>
-          <small>Tap to switch location</small>
+          <small>{isCashier ? 'Assigned branch' : 'Tap to switch location'}</small>
         </div>
       </div>
 

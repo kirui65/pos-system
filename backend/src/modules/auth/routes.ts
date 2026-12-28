@@ -4,7 +4,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 import { createToken, verifyToken } from '../../utils/tokens';
 
@@ -33,8 +33,14 @@ async function getDefaultShopId(user: UserRecord): Promise<string> {
   const isManager = user.role === 'manager' || user.role === 'owner';
   const result = await pool.query<{ id: string }>(
     isManager
-      ? `SELECT id FROM shops WHERE business_id = $1 AND is_active = true AND deleted_at IS NULL ORDER BY created_at LIMIT 1`
-      : `SELECT s.id FROM shops s JOIN user_shops us ON us.shop_id = s.id WHERE us.user_id = $1 AND s.is_active = true AND s.deleted_at IS NULL ORDER BY s.created_at LIMIT 1`,
+      ? `SELECT s.id FROM shops s JOIN businesses b ON b.id = s.business_id
+         WHERE s.business_id = $1 AND s.is_active = true AND s.deleted_at IS NULL
+           AND b.status = 'active' AND b.deleted_at IS NULL ORDER BY s.created_at LIMIT 1`
+      : `SELECT s.id FROM shops s
+         JOIN user_shops us ON us.shop_id = s.id AND us.business_id = s.business_id
+         JOIN businesses b ON b.id = s.business_id
+         WHERE us.user_id = $1 AND s.is_active = true AND s.deleted_at IS NULL
+           AND b.status = 'active' AND b.deleted_at IS NULL ORDER BY s.created_at LIMIT 1`,
     [isManager ? user.business_id : user.id],
   );
   if (!result.rowCount) throw new HttpError(400, 'NO_SHOP_ASSIGNED', 'No active shop assigned to user.');
@@ -45,7 +51,9 @@ async function assertShopAccess(user: UserRecord, shopId: string) {
   const result = await pool.query<{ id: string }>(
     `SELECT s.id
      FROM shops s
+     JOIN businesses b ON b.id = s.business_id
      WHERE s.id = $1 AND s.business_id = $2 AND s.is_active = true AND s.deleted_at IS NULL
+       AND b.status = 'active' AND b.deleted_at IS NULL
        AND ($3 IN ('manager', 'owner') OR EXISTS (SELECT 1 FROM user_shops us WHERE us.user_id = $4 AND us.shop_id = s.id))`,
     [shopId, user.business_id, user.role, user.id],
   );
@@ -73,20 +81,36 @@ async function createSession(user: UserRecord, shopId: string, deviceId?: string
 
 export const authRouter = Router();
 
+authRouter.get('/auth/shops', async (_request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT s.id, s.name, s.tax_rate_bps AS "taxRateBps"
+       FROM shops s
+       JOIN businesses b ON b.id = s.business_id
+       WHERE s.is_active = true AND s.deleted_at IS NULL
+         AND b.status = 'active' AND b.deleted_at IS NULL
+       ORDER BY s.name`,
+    );
+    response.json({ shops: result.rows });
+  } catch (error) { next(error); }
+});
+
 authRouter.get('/auth/cashiers', async (request, response, next) => {
   try {
     const shopId = typeof request.query.shopId === 'string' ? request.query.shopId : undefined;
-    const query = shopId
-      ? `SELECT u.id, u.full_name AS "fullName", u.role
-         FROM users u
-         JOIN user_shops us ON us.user_id = u.id
-         WHERE us.shop_id = $1 AND u.role = 'cashier' AND u.is_active = true AND u.deleted_at IS NULL
-         ORDER BY u.full_name`
-      : `SELECT u.id, u.full_name AS "fullName", u.role
-         FROM users u
-         WHERE u.role = 'cashier' AND u.is_active = true AND u.deleted_at IS NULL
-         ORDER BY u.full_name`;
-    const result = await pool.query(query, shopId ? [shopId] : []);
+    if (!shopId) throw new HttpError(400, 'SHOP_REQUIRED', 'Select a branch before loading cashier accounts.');
+    const result = await pool.query(
+      `SELECT u.id, u.full_name AS "fullName", u.role
+       FROM users u
+       JOIN user_shops us ON us.user_id = u.id AND us.business_id = u.business_id
+       JOIN shops s ON s.id = us.shop_id AND s.business_id = us.business_id
+       JOIN businesses b ON b.id = s.business_id
+       WHERE s.id = $1 AND s.is_active = true AND s.deleted_at IS NULL
+         AND b.status = 'active' AND b.deleted_at IS NULL
+         AND u.role = 'cashier' AND u.is_active = true AND u.deleted_at IS NULL
+       ORDER BY u.full_name`,
+      [shopId],
+    );
     response.json({ cashiers: result.rows });
   } catch (error) { next(error); }
 });
@@ -145,7 +169,7 @@ authRouter.post('/auth/refresh', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-authRouter.post('/auth/logout', authenticate, async (request, response, next) => {
+authRouter.post('/auth/logout', authenticate, requireRoles('owner', 'manager', 'cashier'), async (request, response, next) => {
   try {
     const { refreshToken } = refreshSchema.parse(request.body);
     const payload = verifyToken(refreshToken, env.JWT_REFRESH_SECRET, 'refresh');
@@ -155,20 +179,47 @@ authRouter.post('/auth/logout', authenticate, async (request, response, next) =>
   } catch (error) { next(error); }
 });
 
-authRouter.get('/auth/me', authenticate, async (_request, response, next) => {
+authRouter.get('/auth/me', authenticate, requireRoles('owner', 'manager', 'cashier'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
-    const result = await pool.query<{ id: string; full_name: string; email: string | null; role: string }>(
-      'SELECT id,full_name,email,role FROM users WHERE id = $1 AND business_id = $2 AND is_active = true AND deleted_at IS NULL',
-      [auth.userId, auth.businessId],
+    const result = await pool.query<{
+      id: string;
+      full_name: string;
+      email: string | null;
+      role: string;
+      shop_name: string;
+      shop_address: string | null;
+      shop_phone: string | null;
+      currency_code: string;
+      tax_rate_bps: number;
+    }>(
+      `SELECT u.id, u.full_name, u.email, u.role,
+         s.name AS shop_name, s.address AS shop_address, s.phone AS shop_phone,
+         s.currency_code, s.tax_rate_bps
+       FROM users u
+       JOIN shops s ON s.id = $3 AND s.business_id = u.business_id
+       WHERE u.id = $1 AND u.business_id = $2 AND u.is_active = true AND u.deleted_at IS NULL`,
+      [auth.userId, auth.businessId, auth.shopId],
     );
     const user = result.rows[0];
     if (!user) throw new HttpError(401, 'UNAUTHORIZED', 'User account is unavailable.');
-    response.json({ user: { id: user.id, fullName: user.full_name, email: user.email, role: user.role }, businessId: auth.businessId, shopId: auth.shopId });
+    response.json({
+      user: { id: user.id, fullName: user.full_name, email: user.email, role: user.role },
+      businessId: auth.businessId,
+      shopId: auth.shopId,
+      shop: {
+        id: auth.shopId,
+        name: user.shop_name,
+        address: user.shop_address,
+        phone: user.shop_phone,
+        currencyCode: user.currency_code,
+        taxRateBps: user.tax_rate_bps,
+      },
+    });
   } catch (error) { next(error); }
 });
 
-authRouter.post('/auth/switch-shop', authenticate, async (request, response, next) => {
+authRouter.post('/auth/switch-shop', authenticate, requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const { shopId } = switchShopSchema.parse(request.body);
     const auth = authContext(response);
@@ -178,6 +229,9 @@ authRouter.post('/auth/switch-shop', authenticate, async (request, response, nex
     );
     const user = userResult.rows[0];
     if (!user) throw new HttpError(401, 'UNAUTHORIZED', 'User not found or inactive.');
+    if (!['owner', 'manager'].includes(user.role)) {
+      throw new HttpError(403, 'FORBIDDEN', 'Cashiers cannot switch branches.');
+    }
     response.status(200).json(await createSession(user, shopId));
   } catch (error) { next(error); }
 });

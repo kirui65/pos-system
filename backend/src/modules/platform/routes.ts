@@ -1,4 +1,5 @@
 import bcrypt from 'bcrypt';
+import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../../config/env';
@@ -16,6 +17,24 @@ const loginSchema = z.object({
 
 const shopStatusSchema = z.object({
   isActive: z.boolean(),
+});
+
+const createShopSchema = z.object({
+  businessId: z.string().uuid().optional(),
+  businessName: z.string().trim().min(1).max(160).optional(),
+  shopName: z.string().trim().min(1).max(160),
+  address: z.string().trim().max(250).optional(),
+  phone: z.string().trim().max(40).optional(),
+}).refine((input) => input.businessId || input.businessName, {
+  path: ['businessName'],
+  message: 'Choose an existing business or enter a new business name.',
+});
+
+const createAdminSchema = z.object({
+  businessId: z.string().uuid(),
+  fullName: z.string().trim().min(1).max(120),
+  email: z.string().trim().email().max(254),
+  password: z.string().min(8).max(128),
 });
 
 const resetPasswordSchema = z.object({
@@ -119,6 +138,71 @@ platformRouter.get('/platform/shops', authenticatePlatform, async (_request, res
         admins: adminsByBusiness.get(shop.businessId) ?? [],
       })),
     });
+  } catch (error) { next(error); }
+});
+
+platformRouter.post('/platform/shops', authenticatePlatform, async (request, response, next) => {
+  const client = await pool.connect();
+  try {
+    const input = createShopSchema.parse(request.body);
+    const businessId = input.businessId ?? randomUUID();
+    let businessName = input.businessName;
+    const shopId = randomUUID();
+    await client.query('BEGIN');
+    if (input.businessId) {
+      const businessResult = await client.query<{ name: string }>(
+        "SELECT name FROM businesses WHERE id = $1 AND status = 'active' AND deleted_at IS NULL FOR SHARE",
+        [input.businessId],
+      );
+      if (!businessResult.rowCount) {
+        throw new HttpError(404, 'BUSINESS_NOT_FOUND', 'Active business not found.');
+      }
+      businessName = businessResult.rows[0].name;
+    } else {
+      await client.query(
+        'INSERT INTO businesses(id, name, status) VALUES($1, $2, $3)',
+        [businessId, businessName, 'active'],
+      );
+    }
+    const result = await client.query(
+      `INSERT INTO shops(id, business_id, name, address, phone)
+       VALUES($1, $2, $3, $4, $5)
+       RETURNING id, business_id AS "businessId", name, address, phone, is_active AS "isActive", created_at AS "createdAt"`,
+      [shopId, businessId, input.shopName, input.address ?? null, input.phone ?? null],
+    );
+    await client.query('COMMIT');
+    response.status(201).json({
+      shop: { ...result.rows[0], businessName, admins: [] },
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    next(error);
+  } finally {
+    client.release();
+  }
+});
+
+platformRouter.post('/platform/admins', authenticatePlatform, async (request, response, next) => {
+  try {
+    const input = createAdminSchema.parse(request.body);
+    const business = await pool.query(
+      "SELECT id FROM businesses WHERE id = $1 AND status = 'active' AND deleted_at IS NULL",
+      [input.businessId],
+    );
+    if (!business.rowCount) throw new HttpError(404, 'BUSINESS_NOT_FOUND', 'Active business not found.');
+
+    const passwordHash = await bcrypt.hash(input.password, 12);
+    const userId = randomUUID();
+    const result = await pool.query(
+      `INSERT INTO users(id, business_id, full_name, email, password_hash, role)
+       VALUES($1, $2, $3, $4, $5, 'owner')
+       ON CONFLICT (business_id, email) DO NOTHING
+       RETURNING id, business_id AS "businessId", full_name AS "fullName", email, role, is_active AS "isActive"`,
+      [userId, input.businessId, input.fullName, input.email.toLowerCase(), passwordHash],
+    );
+    const admin = result.rows[0];
+    if (!admin) throw new HttpError(409, 'ADMIN_EXISTS', 'An account with this email already exists in the business.');
+    response.status(201).json({ admin });
   } catch (error) { next(error); }
 });
 

@@ -104,6 +104,24 @@ export default function App() {
   const [receiptModalVisible, setReceiptModalVisible] = useState(false);
   const [lastSale, setLastSale] = useState<CompletedSale | null>(null);
 
+  const handleSelectShop = async (shop: Shop) => {
+    setCurrentShop(shop);
+    if (!isOnline) {
+      setCashiers(fallbackCashiers);
+      setSelectedCashier(fallbackCashiers[0]);
+      return;
+    }
+    setCashiers([]);
+    setSelectedCashier({ id: '', fullName: '', role: 'cashier' });
+    try {
+      const list = await mobileApi.getCashiers(shop.id);
+      setCashiers(list);
+      if (list.length) setSelectedCashier(list[0]);
+    } catch {
+      Alert.alert('Unable to load cashiers', 'Check the selected branch and your connection.');
+    }
+  };
+
   // Check health and initialize backend data
   const checkServerAndSync = useCallback(async () => {
     setIsCheckingConnection(true);
@@ -113,10 +131,9 @@ export default function App() {
 
     if (healthy) {
       try {
-        const [cashiersList, shopsList] = await Promise.all([
-          mobileApi.getCashiers().catch(() => fallbackCashiers),
-          mobileApi.getShops().catch(() => fallbackShops),
-        ]);
+        const shopsList = await mobileApi.getShops().catch(() => fallbackShops);
+        const cashiersList = await mobileApi.getCashiers(shopsList[0]?.id ?? currentShop.id)
+          .catch(() => fallbackCashiers);
         if (cashiersList.length) {
           setCashiers(cashiersList);
           setSelectedCashier(cashiersList[0]);
@@ -250,9 +267,13 @@ export default function App() {
     setCart((prev) => prev.filter((item) => item.product.id !== productId));
   };
 
-  const cartTotalMinor = useMemo(() => {
-    return cart.reduce((sum, item) => sum + item.product.sellingPriceMinor * item.quantity, 0);
-  }, [cart]);
+  const cartSubtotalMinor = useMemo(
+    () => cart.reduce((sum, item) => sum + item.product.sellingPriceMinor * item.quantity, 0),
+    [cart],
+  );
+  const cartTotalMinor = cartSubtotalMinor + Math.round(
+    cartSubtotalMinor * (currentShop.taxRateBps ?? 0) / 10_000,
+  );
 
   const cartCount = useMemo(() => {
     return cart.reduce((sum, item) => sum + item.quantity, 0);
@@ -266,7 +287,7 @@ export default function App() {
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       list = list.filter(
-        (p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q),
+        (p) => p.name.toLowerCase().includes(q) || (p.sku?.toLowerCase().includes(q) ?? false),
       );
     }
     return list;
@@ -299,7 +320,7 @@ export default function App() {
       payments: [
         {
           method: tenderMethod,
-          amountMinor: cartTotalMinor,
+          amountMinor: paidMinor,
           reference: tenderMethod === 'mobile_money' ? mpesaCode : undefined,
         },
       ],
@@ -451,6 +472,20 @@ export default function App() {
           <Text style={styles.appTitle}>PesaPOS Terminal</Text>
           <Text style={styles.shopSubtitle}>{currentShop.name} · Cashier Terminal</Text>
         </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.cashierSelectRow}>
+          {shops.map((shop) => (
+            <TouchableOpacity
+              key={shop.id}
+              style={[styles.cashierChip, currentShop.id === shop.id && styles.cashierChipActive]}
+              onPress={() => { void handleSelectShop(shop); }}
+            >
+              <Text style={[styles.cashierChipText, currentShop.id === shop.id && styles.cashierChipTextActive]}>
+                {shop.name}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
 
         {/* Cashier Selector */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.cashierSelectRow}>

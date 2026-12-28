@@ -5,16 +5,20 @@ import { Server } from 'http';
 import { app } from '../src/app';
 import { env } from '../src/config/env';
 import { createToken } from '../src/utils/tokens';
+import { pool } from '../src/db/pool';
+import { AuthFixtures, createAuthFixtures, removeAuthFixtures } from './helpers/auth-fixtures';
 
 let server: Server;
 let baseUrl: string;
+let fixtures: AuthFixtures | null = null;
 
 function makeAccessToken(role: string) {
+  const userId = fixtures?.userIds[role] ?? randomUUID();
   return createToken(
     {
-      userId: randomUUID(),
-      businessId: randomUUID(),
-      shopId: randomUUID(),
+      userId,
+      businessId: fixtures?.businessId ?? randomUUID(),
+      shopId: fixtures?.firstShopId ?? randomUUID(),
       role,
       type: 'access',
     },
@@ -24,6 +28,14 @@ function makeAccessToken(role: string) {
 }
 
 before(async () => {
+  let databaseReady = false;
+  try {
+    await pool.query('SELECT 1 FROM businesses LIMIT 1');
+    databaseReady = true;
+  } catch {
+    fixtures = null;
+  }
+  if (databaseReady) fixtures = await createAuthFixtures();
   await new Promise<void>((resolve) => {
     server = app.listen(0, () => {
       const address = server.address();
@@ -39,6 +51,7 @@ after(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
+  if (fixtures) await removeAuthFixtures(fixtures);
 });
 
 test('POST /staff rejects unauthenticated requests with 401', async () => {
@@ -50,7 +63,8 @@ test('POST /staff rejects unauthenticated requests with 401', async () => {
   assert.equal(res.status, 401);
 });
 
-test('POST /staff rejects non-owner roles with 403', async () => {
+test('POST /staff rejects non-owner roles with 403', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
   for (const role of ['manager', 'cashier', 'stock_clerk']) {
     const res = await fetch(`${baseUrl}/staff`, {
       method: 'POST',
@@ -66,7 +80,8 @@ test('POST /staff rejects non-owner roles with 403', async () => {
   }
 });
 
-test('POST /staff validates role, credentials, and PIN rules for owner', async () => {
+test('POST /staff validates role, credentials, and PIN rules for owner', async (t) => {
+  if (!fixtures) return t.skip('PostgreSQL test schema is unavailable.');
   const ownerHeader = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${makeAccessToken('owner')}`,

@@ -34,6 +34,8 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [pin, setPin] = useState(import.meta.env.DEV ? '1234' : '');
   const [showPin, setShowPin] = useState(false);
+  const [shops, setShops] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedShopId, setSelectedShopId] = useState('');
   const [selectedCashierId, setSelectedCashierId] = useState('');
   const [cashiers, setCashiers] = useState<Array<{ id: string; fullName: string }>>([]);
   const [cashiersLoading, setCashiersLoading] = useState(false);
@@ -42,10 +44,11 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
   const [loading, setLoading] = useState(false);
 
   const loadCashiers = useCallback(async () => {
+    if (!selectedShopId) return;
     setCashiersLoading(true);
     setCashiersError(null);
     try {
-      const { cashiers: list } = await api.auth.cashiers();
+      const { cashiers: list } = await api.auth.cashiers(selectedShopId);
       setCashiers(list);
       setSelectedCashierId((prev) => (list.some((c) => c.id === prev) ? prev : list[0]?.id ?? ''));
     } catch {
@@ -55,7 +58,7 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
     } finally {
       setCashiersLoading(false);
     }
-  }, []);
+  }, [selectedShopId]);
 
   useEffect(() => {
     if (authTab !== 'pin') return;
@@ -63,17 +66,21 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
     setCashiersLoading(true);
     setCashiersError(null);
     api.auth
-      .cashiers()
-      .then(({ cashiers: list }) => {
+      .shops()
+      .then(({ shops: list }) => {
         if (!active) return;
-        setCashiers(list);
-        setSelectedCashierId((prev) => (list.some((c) => c.id === prev) ? prev : list[0]?.id ?? ''));
+        setShops(list);
+        setSelectedShopId((previous) => (
+          list.some((shop) => shop.id === previous) ? previous : list[0]?.id ?? ''
+        ));
       })
       .catch(() => {
         if (!active) return;
+        setShops([]);
+        setSelectedShopId('');
         setCashiers([]);
         setSelectedCashierId('');
-        setCashiersError('Could not load cashier accounts. Check your connection and try again.');
+        setCashiersError('Could not load branches. Check your connection and try again.');
       })
       .finally(() => {
         if (active) setCashiersLoading(false);
@@ -82,6 +89,10 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
       active = false;
     };
   }, [authTab]);
+
+  useEffect(() => {
+    if (authTab === 'pin' && selectedShopId) void loadCashiers();
+  }, [authTab, selectedShopId, loadCashiers]);
 
   const handleTabChange = (nextTab: AuthTab) => {
     if (nextTab === authTab) return;
@@ -108,7 +119,7 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
         return;
       }
     } else {
-      if (!selectedCashierId) {
+      if (!selectedShopId || !selectedCashierId) {
         setFormError('Please select a cashier account.');
         return;
       }
@@ -133,7 +144,7 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
       const res =
         authTab === 'password'
           ? await api.auth.login(email.trim(), password)
-          : await api.auth.pinLogin(selectedCashierId, pin);
+          : await api.auth.pinLogin(selectedCashierId, pin, selectedShopId);
 
       if (res && res.accessToken) {
         localStorage.setItem('pos_access_token', res.accessToken);
@@ -149,7 +160,7 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
     }
   };
 
-  const pinSubmitDisabled = loading || (authTab === 'pin' && (cashiersLoading || !selectedCashierId));
+  const pinSubmitDisabled = loading || (authTab === 'pin' && (cashiersLoading || !selectedCashierId || !selectedShopId));
 
   return (
     <div className="auth-page">
@@ -332,6 +343,33 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
               ) : (
                 <>
                   <div className="auth-field">
+                    <label htmlFor="auth-shop">Branch</label>
+                    <div className="auth-input-wrap">
+                      <span className="auth-input-icon" aria-hidden="true">
+                        <Store size={16} />
+                      </span>
+                      <select
+                        id="auth-shop"
+                        value={selectedShopId}
+                        required
+                        disabled={cashiersLoading || !shops.length}
+                        onChange={(e) => {
+                          setSelectedShopId(e.target.value);
+                          setSelectedCashierId('');
+                          if (formError) setFormError(null);
+                        }}
+                      >
+                        {!shops.length && <option value="">No active branches</option>}
+                        {shops.map((shop) => (
+                          <option key={shop.id} value={shop.id}>{shop.name}</option>
+                        ))}
+                      </select>
+                      <span className="auth-select-chevron" aria-hidden="true">
+                        <ChevronDown size={16} />
+                      </span>
+                    </div>
+                  </div>
+                  <div className="auth-field">
                     <label htmlFor="auth-cashier">Cashier account</label>
                     <div className="auth-input-wrap">
                       <span className="auth-input-icon" aria-hidden="true">
@@ -341,7 +379,7 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
                         id="auth-cashier"
                         value={selectedCashierId}
                         required
-                        disabled={cashiersLoading || !cashiers.length}
+                        disabled={cashiersLoading || !selectedShopId || !cashiers.length}
                         onChange={(e) => {
                           setSelectedCashierId(e.target.value);
                           if (formError) setFormError(null);
@@ -365,7 +403,7 @@ export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
                     {cashiersError && (
                       <div className="auth-field-error">
                         <span>{cashiersError}</span>
-                        <button type="button" onClick={loadCashiers}>
+                      <button type="button" onClick={() => { void loadCashiers(); }}>
                           Retry
                         </button>
                       </div>

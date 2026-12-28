@@ -10,12 +10,13 @@ export interface Shop {
   address?: string;
   phone?: string;
   currencyCode?: string;
+  taxRateBps?: number;
 }
 
 export interface MobileProduct {
   id: string;
   name: string;
-  sku: string;
+  sku: string | null;
   category: string;
   sellingPriceMinor: number;
   stock: number;
@@ -143,8 +144,8 @@ export const mobileApi = {
   },
 
   // Auth endpoints
-  getCashiers: async (): Promise<Cashier[]> => {
-    const res = await apiFetch<{ cashiers: Cashier[] }>('/auth/cashiers');
+  getCashiers: async (shopId: string): Promise<Cashier[]> => {
+    const res = await apiFetch<{ cashiers: Cashier[] }>(`/auth/cashiers?shopId=${encodeURIComponent(shopId)}`);
     return res.cashiers;
   },
 
@@ -163,7 +164,7 @@ export const mobileApi = {
   },
 
   getShops: async (): Promise<Shop[]> => {
-    const res = await apiFetch<{ shops: Shop[] }>('/shops');
+    const res = await apiFetch<{ shops: Shop[] }>('/auth/shops');
     return res.shops;
   },
 
@@ -176,21 +177,10 @@ export const mobileApi = {
         sku: string;
         categoryName?: string;
         sellingPriceMinor: number;
-        costPriceMinor: number;
+        stockQuantity: number;
         trackStock: boolean;
       }>;
     }>('/products');
-
-    // Also fetch inventory quantities
-    let inventoryMap = new Map<string, number>();
-    try {
-      const invRes = await apiFetch<{
-        inventory: Array<{ id: string; quantity: number }>;
-      }>('/inventory');
-      invRes.inventory.forEach((i) => inventoryMap.set(i.id, Number(i.quantity)));
-    } catch {
-      // Ignore inventory fetch failure if offline/unsupported
-    }
 
     return res.products.map((p) => ({
       id: p.id,
@@ -198,7 +188,7 @@ export const mobileApi = {
       sku: p.sku || 'N/A',
       category: p.categoryName || 'Groceries',
       sellingPriceMinor: p.sellingPriceMinor,
-      stock: inventoryMap.get(p.id) ?? 50,
+      stock: Number(p.stockQuantity),
       trackStock: p.trackStock,
     }));
   },

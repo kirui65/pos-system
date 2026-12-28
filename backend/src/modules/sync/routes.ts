@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
+import { HttpError } from '../../utils/httpError';
 
 const syncSaleItemSchema = z.object({
   productId: z.string().uuid(),
@@ -45,7 +46,7 @@ const syncPushSchema = z.object({
 });
 
 export const syncRouter = Router();
-syncRouter.use(authenticate);
+syncRouter.use(authenticate, requireRoles('owner', 'manager', 'cashier'));
 
 // 1. GET /sync/pull: Retrieve latest catalogs, inventory, and customers modified since a timestamp
 syncRouter.get('/sync/pull', async (request, response, next) => {
@@ -53,6 +54,10 @@ syncRouter.get('/sync/pull', async (request, response, next) => {
     const auth = authContext(response);
     const since = request.query.since ? new Date(String(request.query.since)) : null;
     const hasSince = since !== null && !isNaN(since.getTime());
+    const costColumn = auth.role === 'cashier' ? '' : 'p.cost_price_minor AS "costPriceMinor",';
+    const reorderColumn = auth.role === 'cashier' ? '' : 'p.reorder_level AS "reorderLevel",';
+    const shopProductScope =
+      'AND EXISTS (SELECT 1 FROM shop_products sp WHERE sp.shop_id = $2 AND sp.product_id = p.id AND sp.is_available = true)';
 
     // Products query
     const productsResult = await pool.query(
@@ -63,19 +68,19 @@ syncRouter.get('/sync/pull', async (request, response, next) => {
          p.sku,
          p.barcode,
          p.unit,
-         p.cost_price_minor AS "costPriceMinor",
+         ${costColumn}
          p.selling_price_minor AS "sellingPriceMinor",
          p.track_stock AS "trackStock",
-         p.reorder_level AS "reorderLevel",
+         ${reorderColumn}
          p.is_active AS "isActive",
          p.version,
          p.updated_at AS "updatedAt",
          p.deleted_at AS "deletedAt"
        FROM products p
-       WHERE p.business_id = $1
-         ${hasSince ? 'AND p.updated_at >= $2' : ''}
+       WHERE p.business_id = $1 AND p.is_active = true AND p.deleted_at IS NULL ${shopProductScope}
+         ${hasSince ? 'AND p.updated_at >= $3' : ''}
        ORDER BY p.updated_at ASC`,
-      hasSince ? [auth.businessId, since] : [auth.businessId],
+      hasSince ? [auth.businessId, auth.shopId, since] : [auth.businessId, auth.shopId],
     );
 
     // Categories query
@@ -88,9 +93,17 @@ syncRouter.get('/sync/pull', async (request, response, next) => {
          c.deleted_at AS "deletedAt"
        FROM categories c
        WHERE c.business_id = $1
-         ${hasSince ? 'AND c.updated_at >= $2' : ''}
+         AND EXISTS (
+           SELECT 1
+           FROM products p
+           JOIN shop_products sp ON sp.product_id = p.id AND sp.business_id = p.business_id
+           WHERE p.category_id = c.id AND p.business_id = c.business_id
+             AND p.is_active = true AND p.deleted_at IS NULL
+             AND sp.shop_id = $2 AND sp.is_available = true
+         )
+         ${hasSince ? 'AND c.updated_at >= $3' : ''}
        ORDER BY c.updated_at ASC`,
-      hasSince ? [auth.businessId, since] : [auth.businessId],
+      hasSince ? [auth.businessId, auth.shopId, since] : [auth.businessId, auth.shopId],
     );
 
     // Stock levels query for the active shop
@@ -103,13 +116,18 @@ syncRouter.get('/sync/pull', async (request, response, next) => {
          sl.updated_at AS "updatedAt"
        FROM stock_levels sl
        WHERE sl.business_id = $1 AND sl.shop_id = $2
+         AND EXISTS (
+           SELECT 1 FROM shop_products sp
+           WHERE sp.shop_id = sl.shop_id AND sp.product_id = sl.product_id
+             AND sp.business_id = sl.business_id AND sp.is_available = true
+         )
          ${hasSince ? 'AND sl.updated_at >= $3' : ''}
        ORDER BY sl.updated_at ASC`,
       hasSince ? [auth.businessId, auth.shopId, since] : [auth.businessId, auth.shopId],
     );
 
     // Customers query
-    const customersResult = await pool.query(
+    const customersResult = auth.role === 'cashier' ? { rows: [] } : await pool.query(
       `SELECT
          c.id,
          c.name,
@@ -138,9 +156,12 @@ syncRouter.get('/sync/pull', async (request, response, next) => {
        FROM shifts s
        JOIN users u ON u.id = s.user_id
        WHERE s.shop_id = $1 AND s.business_id = $2 AND s.closed_at IS NULL
+         AND ($3::uuid IS NULL OR s.user_id = $3)
        ORDER BY s.opened_at DESC
        LIMIT 1`,
-      [auth.shopId, auth.businessId],
+      auth.role === 'cashier'
+        ? [auth.shopId, auth.businessId, auth.userId]
+        : [auth.shopId, auth.businessId, null],
     );
 
     response.json({
@@ -164,6 +185,9 @@ syncRouter.post('/sync/push', async (request, response, next) => {
   try {
     const auth = authContext(response);
     const body = syncPushSchema.parse(request.body);
+    if (auth.role === 'cashier' && body.customers.length) {
+      throw new HttpError(403, 'FORBIDDEN', 'Cashiers cannot create customers through offline sync.');
+    }
 
     await client.query('BEGIN');
 
@@ -215,8 +239,9 @@ syncRouter.post('/sync/push', async (request, response, next) => {
     for (const sale of body.sales) {
       // Check idempotency by clientId
       const existingSale = await client.query<{ id: string; receipt_number: string }>(
-        'SELECT id, receipt_number FROM sales WHERE client_id = $1 AND business_id = $2',
-        [sale.clientId, auth.businessId],
+        `SELECT id, receipt_number FROM sales
+         WHERE client_id = $1 AND business_id = $2 AND shop_id = $3 AND cashier_user_id = $4`,
+        [sale.clientId, auth.businessId, auth.shopId, auth.userId],
       );
 
       if (existingSale.rowCount && existingSale.rows[0]) {
@@ -229,7 +254,7 @@ syncRouter.post('/sync/push', async (request, response, next) => {
         continue;
       }
 
-      // Validate products for sale
+      // Validate products for sale within the authenticated branch
       const productIds = sale.items.map((i) => i.productId);
       const prodsResult = await client.query<{
         id: string;
@@ -240,8 +265,12 @@ syncRouter.post('/sync/push', async (request, response, next) => {
       }>(
         `SELECT id, name, cost_price_minor, selling_price_minor, track_stock
          FROM products
-         WHERE id = ANY($1::uuid[]) AND business_id = $2 AND deleted_at IS NULL`,
-        [productIds, auth.businessId],
+         WHERE id = ANY($1::uuid[]) AND business_id = $2 AND is_active = true AND deleted_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM shop_products sp
+             WHERE sp.shop_id = $3 AND sp.product_id = products.id AND sp.is_available = true
+           )`,
+        [productIds, auth.businessId, auth.shopId],
       );
 
       const prodMap = new Map(prodsResult.rows.map((p) => [p.id, p]));
@@ -264,19 +293,36 @@ syncRouter.post('/sync/push', async (request, response, next) => {
         continue;
       }
 
-      // Validate shift belongs to this business and shop when supplied
-      if (sale.shiftId) {
-        const shiftCheck = await client.query(
-          'SELECT id FROM shifts WHERE id = $1 AND business_id = $2 AND shop_id = $3',
-          [sale.shiftId, auth.businessId, auth.shopId],
+      const shiftCheck = await client.query<{ id: string }>(
+        `SELECT id FROM shifts
+         WHERE business_id = $1 AND shop_id = $2 AND user_id = $3 AND closed_at IS NULL
+           AND ($4::uuid IS NULL OR id = $4)`,
+        [auth.businessId, auth.shopId, auth.userId, sale.shiftId ?? null],
+      );
+      if (!shiftCheck.rowCount) {
+        saleResults.push({
+          clientId: sale.clientId,
+          serverId: '',
+          receiptNumber: '',
+          status: 'failed',
+          error: 'An open shift assigned to this user is required for the sale.',
+        });
+        continue;
+      }
+      const activeShiftId = shiftCheck.rows[0].id;
+
+      if (sale.customerId) {
+        const customer = await client.query(
+          'SELECT id FROM customers WHERE id = $1 AND business_id = $2 AND deleted_at IS NULL',
+          [sale.customerId, auth.businessId],
         );
-        if (!shiftCheck.rowCount) {
+        if (!customer.rowCount) {
           saleResults.push({
             clientId: sale.clientId,
             serverId: '',
             receiptNumber: '',
             status: 'failed',
-            error: 'Shift does not belong to this shop.',
+            error: 'Customer is not available in this business.',
           });
           continue;
         }
@@ -286,12 +332,14 @@ syncRouter.post('/sync/push', async (request, response, next) => {
       let calculatedSubtotalMinor = 0;
       const computedItems = sale.items.map((item) => {
         const prod = prodMap.get(item.productId)!;
-        const unitPriceMinor = auth.role === 'cashier' ? Number(prod.selling_price_minor) : (item.unitPriceMinor ?? Number(prod.selling_price_minor));
+        const unitPriceMinor = Number(prod.selling_price_minor);
         const unitCostMinor = Number(prod.cost_price_minor);
-        const lineTotalMinor = Math.round(unitPriceMinor * item.quantity) - item.discountMinor;
+        const itemDiscountMinor = auth.role === 'cashier' ? 0 : item.discountMinor;
+        const lineTotalMinor = Math.round(unitPriceMinor * item.quantity) - itemDiscountMinor;
         calculatedSubtotalMinor += lineTotalMinor;
         return {
           ...item,
+          discountMinor: itemDiscountMinor,
           nameSnapshot: prod.name,
           unitPriceMinor,
           unitCostMinor,
@@ -300,7 +348,34 @@ syncRouter.post('/sync/push', async (request, response, next) => {
         };
       });
 
-      const totalMinor = calculatedSubtotalMinor - sale.discountMinor + sale.taxMinor;
+      const discountMinor = auth.role === 'cashier' ? 0 : sale.discountMinor;
+      if (discountMinor > calculatedSubtotalMinor) {
+        saleResults.push({
+          clientId: sale.clientId,
+          serverId: '',
+          receiptNumber: '',
+          status: 'failed',
+          error: 'Discount cannot exceed the sale subtotal.',
+        });
+        continue;
+      }
+      const shopResult = await client.query<{ tax_rate_bps: number }>(
+        'SELECT tax_rate_bps FROM shops WHERE id = $1 AND business_id = $2 AND is_active = true AND deleted_at IS NULL',
+        [auth.shopId, auth.businessId],
+      );
+      const taxRateBps = shopResult.rows[0]?.tax_rate_bps;
+      if (taxRateBps === undefined) {
+        saleResults.push({
+          clientId: sale.clientId,
+          serverId: '',
+          receiptNumber: '',
+          status: 'failed',
+          error: 'The active branch is unavailable.',
+        });
+        continue;
+      }
+      const taxMinor = Math.round((calculatedSubtotalMinor - discountMinor) * taxRateBps / 10_000);
+      const totalMinor = calculatedSubtotalMinor - discountMinor + taxMinor;
       const paidMinor = sale.payments.reduce((sum, p) => sum + p.amountMinor, 0);
       const changeMinor = paidMinor > totalMinor ? paidMinor - totalMinor : 0;
 
@@ -332,15 +407,15 @@ syncRouter.post('/sync/push', async (request, response, next) => {
           saleId,
           auth.businessId,
           auth.shopId,
-          sale.shiftId ?? null,
+          activeShiftId,
           auth.userId,
           body.deviceId ?? null,
           sale.customerId ?? null,
           receiptNumber,
           'completed',
           calculatedSubtotalMinor,
-          sale.discountMinor,
-          sale.taxMinor,
+          discountMinor,
+          taxMinor,
           totalMinor,
           paidMinor,
           changeMinor,

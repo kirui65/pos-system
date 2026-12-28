@@ -18,6 +18,7 @@ interface InventoryViewProps {
   products: Product[];
   onRefresh: () => void;
   loading: boolean;
+  canManageInventory?: boolean;
   targetProduct?: Product | null;
   onClearTargetProduct?: () => void;
 }
@@ -26,6 +27,7 @@ export function InventoryView({
   products,
   onRefresh,
   loading,
+  canManageInventory = true,
   targetProduct,
   onClearTargetProduct,
 }: InventoryViewProps) {
@@ -57,10 +59,18 @@ export function InventoryView({
   // If a target product is passed from overview quick adjust:
   useEffect(() => {
     if (targetProduct) {
-      setAdjustModal(targetProduct);
+      if (canManageInventory) {
+        setAdjustModal(targetProduct);
+      }
       if (onClearTargetProduct) onClearTargetProduct();
     }
-  }, [targetProduct, onClearTargetProduct]);
+  }, [targetProduct, canManageInventory, onClearTargetProduct]);
+
+  useEffect(() => {
+    if (!canManageInventory && subTab === 'movements') {
+      setSubTab('catalogue');
+    }
+  }, [canManageInventory, subTab]);
 
   const loadMovements = async () => {
     try {
@@ -183,74 +193,82 @@ export function InventoryView({
       {/* Header */}
       <section className="heading" style={{ paddingLeft: 0, paddingRight: 0, paddingBottom: 0 }}>
         <div>
-          <em>CATALOGUE & STOCK LEDGER</em>
-          <h1>Inventory Management</h1>
-          <span>Manage SKU items, reorder thresholds, gross profit margins, and stock audits.</span>
+          <em>{canManageInventory ? 'CATALOGUE & STOCK LEDGER' : 'READ-ONLY CATALOGUE'}</em>
+          <h1>{canManageInventory ? 'Inventory Management' : 'Products & Prices'}</h1>
+          <span>
+            {canManageInventory
+              ? 'Manage SKU items, reorder thresholds, gross profit margins, and stock audits.'
+              : 'Browse current selling prices and stock availability.'}
+          </span>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button
-            onClick={handleExportCSV}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              background: '#ffffff',
-              border: '1px solid #dce4e8',
-              borderRadius: 8,
-              padding: '9px 14px',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              color: '#495d6e',
-            }}
-          >
-            <Download size={14} />
-            Export CSV
-          </button>
-          <button
-            className="primary"
-            onClick={() => setCreateModal(true)}
-            style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-          >
-            <Plus size={15} />
-            Add Product
-          </button>
-        </div>
+        {canManageInventory && (
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button
+              onClick={handleExportCSV}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                background: '#ffffff',
+                border: '1px solid #dce4e8',
+                borderRadius: 8,
+                padding: '9px 14px',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+                color: '#495d6e',
+              }}
+            >
+              <Download size={14} />
+              Export CSV
+            </button>
+            <button
+              className="primary"
+              onClick={() => setCreateModal(true)}
+              style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+            >
+              <Plus size={15} />
+              Add Product
+            </button>
+          </div>
+        )}
       </section>
 
       {/* View Switcher: Catalogue vs Movements */}
-      <div style={{ display: 'flex', borderBottom: '1px solid #e1e7ec', gap: 24 }}>
-        <button
-          onClick={() => setSubTab('catalogue')}
-          style={{
-            border: 0,
-            background: 'transparent',
-            padding: '10px 4px 14px',
-            fontSize: 14,
-            fontWeight: 700,
-            cursor: 'pointer',
-            color: subTab === 'catalogue' ? '#147c70' : '#778899',
-            borderBottom: subTab === 'catalogue' ? '3px solid #147c70' : '3px solid transparent',
-          }}
-        >
-          Product Catalogue ({products.length})
-        </button>
-        <button
-          onClick={() => setSubTab('movements')}
-          style={{
-            border: 0,
-            background: 'transparent',
-            padding: '10px 4px 14px',
-            fontSize: 14,
-            fontWeight: 700,
-            cursor: 'pointer',
-            color: subTab === 'movements' ? '#147c70' : '#778899',
-            borderBottom: subTab === 'movements' ? '3px solid #147c70' : '3px solid transparent',
-          }}
-        >
-          Stock Movement Audit Trail
-        </button>
-      </div>
+      {canManageInventory && (
+        <div style={{ display: 'flex', borderBottom: '1px solid #e1e7ec', gap: 24 }}>
+          <button
+            onClick={() => setSubTab('catalogue')}
+            style={{
+              border: 0,
+              background: 'transparent',
+              padding: '10px 4px 14px',
+              fontSize: 14,
+              fontWeight: 700,
+              cursor: 'pointer',
+              color: subTab === 'catalogue' ? '#147c70' : '#778899',
+              borderBottom: subTab === 'catalogue' ? '3px solid #147c70' : '3px solid transparent',
+            }}
+          >
+            Product Catalogue ({products.length})
+          </button>
+          <button
+            onClick={() => setSubTab('movements')}
+            style={{
+              border: 0,
+              background: 'transparent',
+              padding: '10px 4px 14px',
+              fontSize: 14,
+              fontWeight: 700,
+              cursor: 'pointer',
+              color: subTab === 'movements' ? '#147c70' : '#778899',
+              borderBottom: subTab === 'movements' ? '3px solid #147c70' : '3px solid transparent',
+            }}
+          >
+            Stock Movement Audit Trail
+          </button>
+        </div>
+      )}
 
       {subTab === 'catalogue' ? (
         <>
@@ -336,17 +354,23 @@ export function InventoryView({
                 <tr style={{ background: '#f8fafb', borderBottom: '1px solid #e8eff4' }}>
                   <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'left', fontWeight: 700 }}>Item Name</th>
                   <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'left', fontWeight: 700 }}>SKU / Barcode</th>
-                  <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'right', fontWeight: 700 }}>Cost Price</th>
+                  {canManageInventory && (
+                    <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'right', fontWeight: 700 }}>Cost Price</th>
+                  )}
                   <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'right', fontWeight: 700 }}>Selling Price</th>
-                  <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'center', fontWeight: 700 }}>Gross Margin</th>
+                  {canManageInventory && (
+                    <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'center', fontWeight: 700 }}>Gross Margin</th>
+                  )}
                   <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'center', fontWeight: 700 }}>Stock Level</th>
-                  <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'center', fontWeight: 700 }}>Actions</th>
+                  {canManageInventory && (
+                    <th style={{ padding: '12px 18px', fontSize: 11, color: '#7a8a97', textAlign: 'center', fontWeight: 700 }}>Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {filteredProducts.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '36px', color: '#8898a6' }}>
+                    <td colSpan={canManageInventory ? 7 : 4} style={{ textAlign: 'center', padding: '36px', color: '#8898a6' }}>
                       No items match your search or filter.
                     </td>
                   </tr>
@@ -363,17 +387,21 @@ export function InventoryView({
                         <td style={{ padding: '14px 18px', color: '#556677', fontSize: 12 }}>
                           {p.sku || p.barcode || '—'}
                         </td>
-                        <td style={{ padding: '14px 18px', textAlign: 'right', color: '#667788', fontSize: 12 }}>
-                          {formatKES(p.costPriceMinor)}
-                        </td>
+                        {canManageInventory && (
+                          <td style={{ padding: '14px 18px', textAlign: 'right', color: '#667788', fontSize: 12 }}>
+                            {formatKES(p.costPriceMinor)}
+                          </td>
+                        )}
                         <td style={{ padding: '14px 18px', textAlign: 'right', fontWeight: 700, color: '#107c6f', fontSize: 13 }}>
                           {formatKES(p.sellingPriceMinor)}
                         </td>
-                        <td style={{ padding: '14px 18px', textAlign: 'center' }}>
-                          <Badge variant={margin >= 25 ? 'success' : margin > 10 ? 'warning' : 'danger'}>
-                            {margin}%
-                          </Badge>
-                        </td>
+                        {canManageInventory && (
+                          <td style={{ padding: '14px 18px', textAlign: 'center' }}>
+                            <Badge variant={margin >= 25 ? 'success' : margin > 10 ? 'warning' : 'danger'}>
+                              {margin}%
+                            </Badge>
+                          </td>
+                        )}
                         <td style={{ padding: '14px 18px', textAlign: 'center' }}>
                           <span
                             style={{
@@ -389,23 +417,25 @@ export function InventoryView({
                             {p.stockQuantity}
                           </span>
                         </td>
-                        <td style={{ padding: '14px 18px', textAlign: 'center' }}>
-                          <button
-                            onClick={() => setAdjustModal(p)}
-                            style={{
-                              border: '1px solid #dce4e8',
-                              background: '#ffffff',
-                              borderRadius: 6,
-                              padding: '6px 12px',
-                              cursor: 'pointer',
-                              fontSize: 11,
-                              fontWeight: 600,
-                              color: '#147c70',
-                            }}
-                          >
-                            Adjust Stock
-                          </button>
-                        </td>
+                        {canManageInventory && (
+                          <td style={{ padding: '14px 18px', textAlign: 'center' }}>
+                            <button
+                              onClick={() => setAdjustModal(p)}
+                              style={{
+                                border: '1px solid #dce4e8',
+                                background: '#ffffff',
+                                borderRadius: 6,
+                                padding: '6px 12px',
+                                cursor: 'pointer',
+                                fontSize: 11,
+                                fontWeight: 600,
+                                color: '#147c70',
+                              }}
+                            >
+                              Adjust Stock
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })
@@ -499,7 +529,7 @@ export function InventoryView({
       )}
 
       {/* Stock Adjustment Modal */}
-      {adjustModal && (
+      {canManageInventory && adjustModal && (
         <Modal
           isOpen={!!adjustModal}
           onClose={() => setAdjustModal(null)}
@@ -568,7 +598,7 @@ export function InventoryView({
       )}
 
       {/* Add Product Modal */}
-      {createModal && (
+      {canManageInventory && createModal && (
         <Modal
           isOpen={createModal}
           onClose={() => setCreateModal(false)}

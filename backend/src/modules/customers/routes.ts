@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 
 const customerSchema = z.object({
@@ -14,7 +14,7 @@ const customerSchema = z.object({
 export const customersRouter = Router();
 customersRouter.use(authenticate);
 
-customersRouter.get('/customers', async (request, response, next) => {
+customersRouter.get('/customers', requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     const search = typeof request.query.q === 'string' ? request.query.q.trim() : '';
@@ -33,7 +33,7 @@ customersRouter.get('/customers', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-customersRouter.post('/customers', async (request, response, next) => {
+customersRouter.post('/customers', requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     const input = customerSchema.parse(request.body);
@@ -48,7 +48,7 @@ customersRouter.post('/customers', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-customersRouter.get('/customers/:id', async (request, response, next) => {
+customersRouter.get('/customers/:id', requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     const result = await pool.query(

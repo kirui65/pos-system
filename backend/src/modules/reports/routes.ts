@@ -1,17 +1,9 @@
 import { Router } from 'express';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
-import { HttpError } from '../../utils/httpError';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 
 export const reportsRouter = Router();
-reportsRouter.use(authenticate);
-reportsRouter.use((_request, response, next) => {
-  const auth = authContext(response);
-  if (!['owner', 'manager'].includes(auth.role)) {
-    return next(new HttpError(403, 'FORBIDDEN', 'Only admins (owners or managers) can view reports.'));
-  }
-  next();
-});
+reportsRouter.use(authenticate, requireRoles('owner', 'manager'));
 
 reportsRouter.get('/reports/summary', async (request, response, next) => {
   try {
@@ -35,7 +27,7 @@ reportsRouter.get('/reports/summary', async (request, response, next) => {
         COALESCE(SUM(CASE WHEN p.method = 'cash' THEN p.amount_minor ELSE 0 END), 0) AS "cashTotalMinor",
         COALESCE(SUM(CASE WHEN p.method = 'mobile_money' THEN p.amount_minor ELSE 0 END), 0) AS "mpesaTotalMinor"
       FROM sales s
-      LEFT JOIN payments p ON p.sale_id = s.id
+      LEFT JOIN payments p ON p.sale_id = s.id AND p.business_id = s.business_id
       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.status = 'completed' AND s.deleted_at IS NULL AND ${dateFilter}
     `;
 
@@ -43,7 +35,7 @@ reportsRouter.get('/reports/summary', async (request, response, next) => {
       SELECT
         COALESCE(SUM(si.line_total_minor - (si.quantity * si.unit_cost_minor)), 0)::bigint AS "estimatedProfitMinor"
       FROM sales s
-      JOIN sale_items si ON si.sale_id = s.id
+      JOIN sale_items si ON si.sale_id = s.id AND si.business_id = s.business_id
       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.status = 'completed' AND s.deleted_at IS NULL AND ${dateFilter}
     `;
 
@@ -71,7 +63,7 @@ reportsRouter.get('/reports/top-products', async (_request, response, next) => {
          SUM(si.quantity)::numeric(14,2) AS "quantitySold",
          SUM(si.line_total_minor)::bigint AS "totalRevenueMinor"
        FROM sales s
-       JOIN sale_items si ON si.sale_id = s.id
+       JOIN sale_items si ON si.sale_id = s.id AND si.business_id = s.business_id
        WHERE s.business_id = $1 AND s.shop_id = $2 AND s.status = 'completed' AND s.deleted_at IS NULL
        GROUP BY si.product_id, si.name_snapshot
        ORDER BY "quantitySold" DESC

@@ -8,6 +8,7 @@ import { ShopModal } from './components/layout/ShopModal';
 // Features
 import { OverviewView } from './features/overview/OverviewView';
 import { SalesView } from './features/sales/SalesView';
+import { SellView } from './features/sales/SellView';
 import { InventoryView } from './features/inventory/InventoryView';
 import { ShiftsView } from './features/shifts/ShiftsView';
 import { ReportsView } from './features/reports/ReportsView';
@@ -81,26 +82,44 @@ const initialSales: SaleRecord[] = [
   { id: 's-6', receiptNumber: 'REC-20261016-013', soldAt: new Date(Date.now() - 210 * 60000).toISOString(), totalMinor: 270000, cashierName: 'Cashier One', customerName: null, paymentMethod: 'cash', itemsCount: 1 },
 ];
 
+const validTabs: Tab[] = ['overview', 'sell', 'sales', 'inventory', 'shifts', 'reports', 'settings'];
+
+function tabFromPath(pathname: string): Tab | null {
+  const tab = pathname.replace(/^\/+|\/+$/g, '') as Tab;
+  return validTabs.includes(tab) ? tab : null;
+}
+
+function tabPath(tab: Tab) {
+  return `/${tab}`;
+}
+
 function DashboardInner() {
   const { error, info } = useToast();
-  const [activeTab, setActiveTab] = useState<Tab>('overview');
+  const demoMode = import.meta.env.DEV && !localStorage.getItem('pos_access_token');
+  const [activeTab, setActiveTabState] = useState<Tab>(() => tabFromPath(window.location.pathname) ?? 'overview');
+  const setActiveTab = useCallback((tab: Tab) => {
+    setActiveTabState(tab);
+    if (window.location.pathname !== tabPath(tab)) {
+      window.history.pushState(null, '', tabPath(tab));
+    }
+  }, []);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // User & Shop state
-  const [user, setUser] = useState<User | null>(import.meta.env.PROD ? null : {
+  const [user, setUser] = useState<User | null>(demoMode ? {
     id: 'u-manager',
     fullName: 'Demo Manager',
     email: 'manager@demo.local',
     role: 'manager',
-  });
-  const [shops, setShops] = useState<Shop[]>(import.meta.env.PROD ? [] : initialShops);
-  const [currentShop, setCurrentShop] = useState<Shop | null>(import.meta.env.PROD ? null : initialShops[0]);
+  } : null);
+  const [shops, setShops] = useState<Shop[]>(demoMode ? initialShops : []);
+  const [currentShop, setCurrentShop] = useState<Shop | null>(demoMode ? initialShops[0] : null);
 
   // Business state
-  const [products, setProducts] = useState<Product[]>(import.meta.env.PROD ? [] : initialProducts);
-  const [currentShift, setCurrentShift] = useState<Shift | null>(import.meta.env.PROD ? null : initialShift);
-  const [shiftsHistory, setShiftsHistory] = useState<Shift[]>(import.meta.env.PROD ? [] : initialShiftsHistory);
-  const [salesList, setSalesList] = useState<SaleRecord[]>(import.meta.env.PROD ? [] : initialSales);
+  const [products, setProducts] = useState<Product[]>(demoMode ? initialProducts : []);
+  const [currentShift, setCurrentShift] = useState<Shift | null>(demoMode ? initialShift : null);
+  const [shiftsHistory, setShiftsHistory] = useState<Shift[]>(demoMode ? initialShiftsHistory : []);
+  const [salesList, setSalesList] = useState<SaleRecord[]>(demoMode ? initialSales : []);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -123,33 +142,43 @@ function DashboardInner() {
       const token = localStorage.getItem('pos_access_token');
       if (!token) return;
 
-      const [userRes, shopsRes, prodRes, shiftRes, shiftsListRes, salesRes, staffRes] =
-        await Promise.allSettled([
-          api.auth.me(),
-          api.shops.list(),
-          api.products.list(),
-          api.shifts.current(),
-          api.shifts.list(),
-          api.sales.list(50),
-          api.settings.staff(),
-        ]);
+      const session = await api.auth.me();
+      const loadedUser = session.user;
+      const isAdmin = ['owner', 'manager'].includes(loadedUser.role.toLowerCase());
+      setUser(loadedUser);
+      setCurrentShop(session.shop);
+      if (isAdmin) {
+        const shopsRes = await api.shops.list();
+        setShops(shopsRes.shops);
+      } else {
+        setShops([session.shop]);
+      }
 
-      if (userRes.status === 'rejected' || shopsRes.status === 'rejected') {
+      if (loadedUser.role?.toLowerCase() === 'cashier') {
+        const requestedTab = tabFromPath(window.location.pathname);
+        const allowed = requestedTab === 'sell' || requestedTab === 'sales' || requestedTab === 'shifts';
+        const destination = allowed ? requestedTab : 'sell';
+        setActiveTabState(destination);
+        if (window.location.pathname !== tabPath(destination)) {
+          window.history.replaceState(null, '', tabPath(destination));
+        }
+      } else if (!tabFromPath(window.location.pathname)) {
+        setActiveTabState('overview');
+        window.history.replaceState(null, '', tabPath('overview'));
+      }
+
+      const [prodRes, shiftRes, shiftsListRes, salesRes] = await Promise.allSettled([
+        api.products.list(),
+        api.shifts.current(),
+        api.shifts.list(),
+        api.sales.list(50),
+      ]);
+
+      if (!session.shop) {
         error('Unable to load your account. Please sign in again.');
         setAuthModalOpen(true);
         return;
       }
-      if (userRes.value?.user) {
-        setUser(userRes.value.user);
-      }
-      const active = shopsRes.value.shops.find((shop) => shop.id === userRes.value.shopId);
-      if (!active) {
-        error('No active shop is available for this account.');
-        setAuthModalOpen(true);
-        return;
-      }
-      setShops(shopsRes.value.shops);
-      setCurrentShop(active);
       if (prodRes.status === 'fulfilled' && prodRes.value?.products) {
         setProducts(prodRes.value.products);
       }
@@ -162,8 +191,13 @@ function DashboardInner() {
       if (salesRes.status === 'fulfilled' && salesRes.value?.sales) {
         setSalesList(salesRes.value.sales);
       }
-      if (staffRes.status === 'fulfilled' && staffRes.value?.staff) {
-        setStaffList(staffRes.value.staff);
+      if (isAdmin) {
+        const staffRes = await api.settings.staff().catch(() => null);
+        if (staffRes?.staff) {
+          setStaffList(staffRes.staff);
+        }
+      } else {
+        setStaffList([]);
       }
     } catch {
       error('Could not load the dashboard.');
@@ -176,11 +210,29 @@ function DashboardInner() {
     loadAllData();
   }, [loadAllData]);
 
+  useEffect(() => {
+    const handlePopState = () => {
+      const requestedTab = tabFromPath(window.location.pathname);
+      const cashier = user?.role.toLowerCase() === 'cashier';
+      const permitted = requestedTab && (!cashier || ['sell', 'sales', 'shifts'].includes(requestedTab));
+      const destination = permitted ? requestedTab : cashier ? 'sell' : 'overview';
+      setActiveTabState(destination);
+      if (window.location.pathname !== tabPath(destination)) {
+        window.history.replaceState(null, '', tabPath(destination));
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [user]);
+
   const lowStockItems = useMemo(() => {
     return products.filter((p) => Number(p.stockQuantity) <= Number(p.reorderLevel));
   }, [products]);
 
+  const canManageShop = user ? ['owner', 'manager'].includes(user.role.toLowerCase()) : false;
+
   const handleSwitchShop = async (shopId: string) => {
+    if (!canManageShop) return;
     try {
       const target = shops.find((s) => s.id === shopId);
       if (target) {
@@ -205,6 +257,7 @@ function DashboardInner() {
   };
 
   const handleQuickAdjustFromOverview = (product: Product) => {
+    if (!canManageShop) return;
     setTargetAdjustProduct(product);
     setActiveTab('inventory');
   };
@@ -255,10 +308,11 @@ function DashboardInner() {
           currentShift={currentShift}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
           onOpenShopModal={() => setShopModalOpen(true)}
+          canSwitchShop={canManageShop}
         />
 
         <div style={{ paddingTop: 20 }}>
-          {activeTab === 'overview' && (
+          {activeTab === 'overview' && canManageShop && (
             <OverviewView
               products={products}
               lowStockItems={lowStockItems}
@@ -267,20 +321,31 @@ function DashboardInner() {
             />
           )}
 
+          {activeTab === 'sell' && (
+            <SellView
+              products={products}
+              hasOpenShift={Boolean(currentShift)}
+              taxRateBps={currentShop.taxRateBps ?? 0}
+              onRefresh={loadAllData}
+              onOpenShifts={() => setActiveTab('shifts')}
+            />
+          )}
+
           {activeTab === 'sales' && (
             <SalesView
               sales={salesList}
               onRefresh={loadAllData}
               loading={loading}
-              canApproveReversals={['owner', 'manager'].includes(user.role.toLowerCase())}
+              canApproveReversals={canManageShop}
             />
           )}
 
-          {activeTab === 'inventory' && (
+          {activeTab === 'inventory' && canManageShop && (
             <InventoryView
               products={products}
               onRefresh={loadAllData}
               loading={loading}
+              canManageInventory={canManageShop}
               targetProduct={targetAdjustProduct}
               onClearTargetProduct={() => setTargetAdjustProduct(null)}
             />
@@ -295,11 +360,11 @@ function DashboardInner() {
             />
           )}
 
-          {activeTab === 'reports' && (
+          {activeTab === 'reports' && canManageShop && (
             <ReportsView shops={shops} currentShop={currentShop} />
           )}
 
-          {activeTab === 'settings' && (
+          {activeTab === 'settings' && canManageShop && (
             <SettingsView
               currentUser={user}
               shops={shops}
@@ -320,7 +385,7 @@ function DashboardInner() {
 
       {/* Modals */}
       <ShopModal
-        isOpen={shopModalOpen}
+        isOpen={shopModalOpen && canManageShop}
         shops={shops}
         currentShop={currentShop}
         onSelectShop={handleSwitchShop}

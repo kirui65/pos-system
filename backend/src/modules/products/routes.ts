@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 
 const productSchema = z.object({
@@ -19,23 +19,29 @@ const productSchema = z.object({
 export const productsRouter = Router();
 productsRouter.use(authenticate);
 
-productsRouter.get('/products', async (_request, response, next) => {
+productsRouter.get('/products', requireRoles('owner', 'manager', 'cashier'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
+    const costColumn = auth.role === 'cashier' ? '' : 'p.cost_price_minor AS "costPriceMinor",';
+    const reorderColumn = auth.role === 'cashier' ? '' : 'p.reorder_level AS "reorderLevel",';
     const result = await pool.query(
       `SELECT
          p.id,
          p.name,
          p.sku,
          p.barcode,
-         p.cost_price_minor AS "costPriceMinor",
+         ${costColumn}
          p.selling_price_minor AS "sellingPriceMinor",
-         p.reorder_level AS "reorderLevel",
+         ${reorderColumn}
          p.track_stock AS "trackStock",
          COALESCE(sl.quantity, 0) AS "stockQuantity"
        FROM products p
        LEFT JOIN stock_levels sl ON sl.product_id = p.id AND sl.shop_id = $2
-       WHERE p.business_id = $1 AND p.deleted_at IS NULL
+       WHERE p.business_id = $1 AND p.is_active = true AND p.deleted_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM shop_products sp
+           WHERE sp.shop_id = $2 AND sp.product_id = p.id AND sp.is_available = true
+         )
        ORDER BY p.name`,
       [auth.businessId, auth.shopId],
     );
@@ -43,7 +49,7 @@ productsRouter.get('/products', async (_request, response, next) => {
   } catch (error) { next(error); }
 });
 
-productsRouter.post('/products', async (request, response, next) => {
+productsRouter.post('/products', requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     if (!['owner', 'manager'].includes(auth.role)) {
@@ -71,6 +77,13 @@ productsRouter.post('/products', async (request, response, next) => {
 
     // Seed initial stock level 0 for this shop
     await pool.query(
+      `INSERT INTO shop_products(shop_id, product_id, business_id)
+       VALUES($1, $2, $3)
+       ON CONFLICT(shop_id, product_id) DO NOTHING`,
+      [auth.shopId, id, auth.businessId],
+    );
+
+    await pool.query(
       `INSERT INTO stock_levels(shop_id, product_id, business_id, quantity)
        VALUES($1, $2, $3, 0)
        ON CONFLICT DO NOTHING`,
@@ -81,7 +94,7 @@ productsRouter.post('/products', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-productsRouter.patch('/products/:id', async (request, response, next) => {
+productsRouter.patch('/products/:id', requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     if (!['owner', 'manager'].includes(auth.role)) {
@@ -116,7 +129,7 @@ productsRouter.patch('/products/:id', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-productsRouter.delete('/products/:id', async (request, response, next) => {
+productsRouter.delete('/products/:id', requireRoles('owner', 'manager'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     if (!['owner', 'manager'].includes(auth.role)) {

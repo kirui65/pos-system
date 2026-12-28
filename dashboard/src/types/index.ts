@@ -1,4 +1,4 @@
-export type Tab = 'overview' | 'sales' | 'inventory' | 'shifts' | 'reports' | 'settings';
+export type Tab = 'overview' | 'sell' | 'sales' | 'inventory' | 'shifts' | 'reports' | 'settings';
 
 export interface User {
   id: string;

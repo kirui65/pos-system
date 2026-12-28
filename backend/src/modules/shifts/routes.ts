@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 
 const openShiftSchema = z.object({
@@ -19,7 +19,7 @@ const closeShiftSchema = z.object({
 export const shiftsRouter = Router();
 shiftsRouter.use(authenticate);
 
-shiftsRouter.get('/shifts/current', async (_request, response, next) => {
+shiftsRouter.get('/shifts/current', requireRoles('owner', 'manager', 'cashier'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
     const result = await pool.query(
@@ -53,7 +53,7 @@ shiftsRouter.get('/shifts/current', async (_request, response, next) => {
   } catch (error) { next(error); }
 });
 
-shiftsRouter.post('/shifts/open', async (request, response, next) => {
+shiftsRouter.post('/shifts/open', requireRoles('owner', 'manager', 'cashier'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     const input = openShiftSchema.parse(request.body);
@@ -79,7 +79,7 @@ shiftsRouter.post('/shifts/open', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-shiftsRouter.post('/shifts/close', async (request, response, next) => {
+shiftsRouter.post('/shifts/close', requireRoles('owner', 'manager', 'cashier'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     const input = closeShiftSchema.parse(request.body);
@@ -130,7 +130,7 @@ shiftsRouter.post('/shifts/close', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-shiftsRouter.get('/shifts', async (_request, response, next) => {
+shiftsRouter.get('/shifts', requireRoles('owner', 'manager', 'cashier'), async (_request, response, next) => {
   try {
     const auth = authContext(response);
     const params: unknown[] = [auth.shopId, auth.businessId];

@@ -13,6 +13,7 @@ import {
   CreateStaffPayload,
   PlatformOwner,
   PlatformShop,
+  PlatformShopAdmin,
   User,
 } from '../types';
 
@@ -89,17 +90,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ refreshToken }),
     }),
-    me: () => request<{ user: User; businessId: string; shopId: string }>('/auth/me'),
-    cashiers: () => request<{ cashiers: Array<{ id: string; fullName: string; role: string }> }>('/auth/cashiers'),
+    me: () => request<{ user: User; businessId: string; shopId: string; shop: Shop }>('/auth/me'),
+    shops: () => request<{ shops: Array<Pick<Shop, 'id' | 'name'>> }>('/auth/shops'),
+    cashiers: (shopId: string) =>
+      request<{ cashiers: Array<{ id: string; fullName: string; role: string }> }>(
+        `/auth/cashiers?shopId=${encodeURIComponent(shopId)}`,
+      ),
     login: (email: string, password: string) =>
       request<{ accessToken: string; refreshToken: string; user: User }>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       }),
-    pinLogin: (userId: string, pin: string) =>
+    pinLogin: (userId: string, pin: string, shopId: string) =>
       request<{ accessToken: string; refreshToken: string; user: User }>('/auth/pin-login', {
         method: 'POST',
-        body: JSON.stringify({ userId, pin }),
+        body: JSON.stringify({ userId, pin, shopId }),
       }),
     switchShop: (shopId: string) =>
       request<{ accessToken: string; refreshToken: string; user: User }>('/auth/switch-shop', {
@@ -144,6 +149,14 @@ export const api = {
   sales: {
     list: (limit = 50) => request<{ sales: SaleRecord[] }>(`/sales?limit=${limit}`),
     getById: (id: string) => request<{ sale: SaleDetail }>(`/sales/${id}`),
+    create: (data: {
+      items: Array<{ productId: string; quantity: number }>;
+      payments: Array<{ method: 'cash' | 'mobile_money'; amountMinor: number }>;
+    }) =>
+      request<{ sale: { id: string; receiptNumber: string; totalMinor: number; paidMinor: number; changeMinor: number } }>('/sales', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
     void: (id: string, reason?: string) =>
       request<{ sale: { id: string; receiptNumber: string; status: string; totalMinor: number } }>(`/sales/${id}/void`, {
         method: 'POST',
@@ -223,6 +236,16 @@ export const api = {
     },
     me: () => platformRequest<{ admin: PlatformOwner }>('/platform/auth/me'),
     shops: () => platformRequest<{ shops: PlatformShop[] }>('/platform/shops'),
+    createShop: (data: { businessId?: string; businessName?: string; shopName: string; address?: string; phone?: string }) =>
+      platformRequest<{ shop: PlatformShop }>('/platform/shops', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    createAdmin: (data: { businessId: string; fullName: string; email: string; password: string }) =>
+      platformRequest<{ admin: PlatformShopAdmin }>('/platform/admins', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
     setShopStatus: (shopId: string, isActive: boolean) =>
       platformRequest<{ shop: { id: string; isActive: boolean; name: string } }>(`/platform/shops/${shopId}/status`, {
         method: 'PATCH',

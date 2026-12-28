@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../../db/pool';
-import { authenticate, authContext } from '../../middleware/authenticate';
+import { authenticate, authContext, requireRoles } from '../../middleware/authenticate';
 import { HttpError } from '../../utils/httpError';
 
 const saleItemInputSchema = z.object({
@@ -23,7 +23,6 @@ const createSaleSchema = z.object({
   customerId: z.string().uuid().nullable().optional(),
   shiftId: z.string().uuid().nullable().optional(),
   discountMinor: z.number().int().nonnegative().default(0),
-  taxMinor: z.number().int().nonnegative().default(0),
   items: z.array(saleItemInputSchema).min(1),
   payments: z.array(paymentInputSchema).min(1),
   notes: z.string().max(500).optional(),
@@ -36,7 +35,7 @@ const reverseSaleSchema = z.object({
 export const salesRouter = Router();
 salesRouter.use(authenticate);
 
-salesRouter.get('/sales', async (request, response, next) => {
+salesRouter.get('/sales', requireRoles('owner', 'manager', 'cashier'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     const limit = Math.min(Math.max(Number(request.query.limit) || 20, 1), 100);
@@ -77,11 +76,11 @@ salesRouter.get('/sales', async (request, response, next) => {
          s.sold_at AS "soldAt",
          u.full_name AS "cashierName",
          c.name AS "customerName",
-         (SELECT count(*)::int FROM sale_items si WHERE si.sale_id = s.id) AS "itemsCount",
-         COALESCE((SELECT string_agg(DISTINCT p.method, ', ') FROM payments p WHERE p.sale_id = s.id), 'None') AS "paymentMethods"
+         (SELECT count(*)::int FROM sale_items si WHERE si.sale_id = s.id AND si.business_id = s.business_id) AS "itemsCount",
+         COALESCE((SELECT string_agg(DISTINCT p.method, ', ') FROM payments p WHERE p.sale_id = s.id AND p.business_id = s.business_id), 'None') AS "paymentMethods"
        FROM sales s
        JOIN users u ON u.id = s.cashier_user_id
-       LEFT JOIN customers c ON c.id = s.customer_id
+       LEFT JOIN customers c ON c.id = s.customer_id AND c.business_id = s.business_id
        WHERE s.business_id = $1 AND s.shop_id = $2 AND s.deleted_at IS NULL ${cashierClause}
        ORDER BY s.sold_at DESC
        LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
@@ -106,7 +105,7 @@ salesRouter.get('/sales', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-salesRouter.get('/sales/:id', async (request, response, next) => {
+salesRouter.get('/sales/:id', requireRoles('owner', 'manager', 'cashier'), async (request, response, next) => {
   try {
     const auth = authContext(response);
     const params: unknown[] = [request.params.id, auth.businessId, auth.shopId];
@@ -130,7 +129,7 @@ salesRouter.get('/sales/:id', async (request, response, next) => {
        FROM sales s
        JOIN users u ON u.id = s.cashier_user_id
        JOIN shops sh ON sh.id = s.shop_id
-       LEFT JOIN customers c ON c.id = s.customer_id
+       LEFT JOIN customers c ON c.id = s.customer_id AND c.business_id = s.business_id
        WHERE s.id = $1 AND s.business_id = $2 AND s.shop_id = $3 AND s.deleted_at IS NULL ${cashierClause}`,
       params,
     );
@@ -148,9 +147,9 @@ salesRouter.get('/sales/:id', async (request, response, next) => {
          si.discount_minor AS "discountMinor",
          si.line_total_minor AS "lineTotalMinor"
        FROM sale_items si
-       WHERE si.sale_id = $1
+       WHERE si.sale_id = $1 AND si.business_id = $2
        ORDER BY si.created_at ASC`,
-      [sale.id],
+      [sale.id, auth.businessId],
     );
 
     const paymentsResult = await pool.query(
@@ -160,9 +159,9 @@ salesRouter.get('/sales/:id', async (request, response, next) => {
          p.amount_minor AS "amountMinor",
          p.reference
        FROM payments p
-       WHERE p.sale_id = $1
+       WHERE p.sale_id = $1 AND p.business_id = $2
        ORDER BY p.created_at ASC`,
-      [sale.id],
+      [sale.id, auth.businessId],
     );
 
     response.json({
@@ -175,7 +174,7 @@ salesRouter.get('/sales/:id', async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-salesRouter.post('/sales', async (request, response, next) => {
+salesRouter.post('/sales', requireRoles('owner', 'manager', 'cashier'), async (request, response, next) => {
   const client = await pool.connect();
   try {
     const auth = authContext(response);
@@ -216,14 +215,26 @@ salesRouter.post('/sales', async (request, response, next) => {
     }>(
       `SELECT id, name, cost_price_minor, selling_price_minor, track_stock
        FROM products
-       WHERE id = ANY($1::uuid[]) AND business_id = $2 AND deleted_at IS NULL`,
-      [productIds, auth.businessId],
+       WHERE id = ANY($1::uuid[]) AND business_id = $2 AND is_active = true AND deleted_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM shop_products sp
+           WHERE sp.shop_id = $3 AND sp.product_id = products.id AND sp.is_available = true
+         )`,
+      [productIds, auth.businessId, auth.shopId],
     );
 
     const productMap = new Map(productsResult.rows.map((p) => [p.id, p]));
     for (const item of input.items) {
       if (!productMap.has(item.productId)) {
         throw new HttpError(400, 'PRODUCT_NOT_FOUND', `Product ${item.productId} was not found or is inactive.`);
+      }
+
+      if (input.customerId) {
+        const customer = await client.query(
+          'SELECT id FROM customers WHERE id = $1 AND business_id = $2 AND deleted_at IS NULL',
+          [input.customerId, auth.businessId],
+        );
+        if (!customer.rowCount) throw new HttpError(400, 'CUSTOMER_NOT_FOUND', 'Customer is not available in this business.');
       }
     }
 
@@ -233,10 +244,12 @@ salesRouter.post('/sales', async (request, response, next) => {
       const prod = productMap.get(item.productId)!;
       const unitPriceMinor = Number(prod.selling_price_minor);
       const unitCostMinor = Number(prod.cost_price_minor);
-      const lineTotalMinor = Math.round(unitPriceMinor * item.quantity) - item.discountMinor;
+      const itemDiscountMinor = auth.role === 'cashier' ? 0 : item.discountMinor;
+      const lineTotalMinor = Math.round(unitPriceMinor * item.quantity) - itemDiscountMinor;
       calculatedSubtotalMinor += lineTotalMinor;
       return {
         ...item,
+        discountMinor: itemDiscountMinor,
         nameSnapshot: prod.name,
         unitPriceMinor,
         unitCostMinor,
@@ -245,7 +258,20 @@ salesRouter.post('/sales', async (request, response, next) => {
       };
     });
 
-    const totalMinor = calculatedSubtotalMinor - input.discountMinor + input.taxMinor;
+    const discountMinor = auth.role === 'cashier' ? 0 : input.discountMinor;
+    if (discountMinor > calculatedSubtotalMinor) {
+      throw new HttpError(400, 'INVALID_DISCOUNT', 'Discount cannot exceed the sale subtotal.');
+    }
+    const shopResult = await client.query<{ tax_rate_bps: number }>(
+      'SELECT tax_rate_bps FROM shops WHERE id = $1 AND business_id = $2 AND is_active = true AND deleted_at IS NULL',
+      [auth.shopId, auth.businessId],
+    );
+    const taxRateBps = shopResult.rows[0]?.tax_rate_bps;
+    if (taxRateBps === undefined) {
+      throw new HttpError(403, 'SHOP_ACCESS_DENIED', 'The active branch is unavailable.');
+    }
+    const taxMinor = Math.round((calculatedSubtotalMinor - discountMinor) * taxRateBps / 10_000);
+    const totalMinor = calculatedSubtotalMinor - discountMinor + taxMinor;
     if (totalMinor < 0) {
       throw new HttpError(400, 'INVALID_TOTAL', 'Sale total cannot be negative.');
     }
@@ -279,8 +305,8 @@ salesRouter.post('/sales', async (request, response, next) => {
         receiptNumber,
         'completed',
         calculatedSubtotalMinor,
-        input.discountMinor,
-        input.taxMinor,
+        discountMinor,
+        taxMinor,
         totalMinor,
         paidMinor,
         changeMinor,
@@ -317,8 +343,8 @@ salesRouter.post('/sales', async (request, response, next) => {
         const stockUpdate = await client.query(
           `UPDATE stock_levels
            SET quantity = quantity - $1, updated_at = now()
-           WHERE shop_id = $2 AND product_id = $3 AND (variant_id = $4 OR (variant_id IS NULL AND $4 IS NULL))`,
-          [item.quantity, auth.shopId, item.productId, item.variantId ?? null],
+           WHERE shop_id = $2 AND business_id = $5 AND product_id = $3 AND (variant_id = $4 OR (variant_id IS NULL AND $4 IS NULL))`,
+          [item.quantity, auth.shopId, item.productId, item.variantId ?? null, auth.businessId],
         );
 
         if (!stockUpdate.rowCount) {
@@ -388,12 +414,16 @@ salesRouter.post('/sales', async (request, response, next) => {
         id: saleId,
         receiptNumber,
         subtotalMinor: calculatedSubtotalMinor,
-        discountMinor: input.discountMinor,
-        taxMinor: input.taxMinor,
+        discountMinor,
+        taxMinor,
         totalMinor,
         paidMinor,
         changeMinor,
-        items: computedItems,
+        items: computedItems.map((computedItem) => {
+          const { unitCostMinor, ...item } = computedItem;
+          void unitCostMinor;
+          return item;
+        }),
         payments: input.payments,
       },
     });
@@ -528,10 +558,10 @@ async function reverseSale(
   }
 }
 
-salesRouter.post('/sales/:id/void', (request, response, next) =>
-  reverseSale('voided', request, response, next),
+salesRouter.post('/sales/:id/void', requireRoles('owner', 'manager'), (request, response, next) =>
+  reverseSale('voided', { params: { id: String(request.params.id) }, body: request.body }, response, next),
 );
 
-salesRouter.post('/sales/:id/refund', (request, response, next) =>
-  reverseSale('refunded', request, response, next),
+salesRouter.post('/sales/:id/refund', requireRoles('owner', 'manager'), (request, response, next) =>
+  reverseSale('refunded', { params: { id: String(request.params.id) }, body: request.body }, response, next),
 );
