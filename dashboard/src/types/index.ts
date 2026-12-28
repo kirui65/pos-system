@@ -65,6 +65,7 @@ export interface SaleRecord {
   customerName?: string | null;
   paymentMethod: 'cash' | 'mobile_money' | string;
   itemsCount: number;
+  status?: 'completed' | 'voided' | 'refunded' | 'held' | string;
   items?: SaleItem[];
   paymentReference?: string | null;
 }
@@ -160,4 +161,30 @@ export interface CreateStaffPayload {
   password?: string;
   pin?: string;
   shopIds?: string[];
+}
+
+export interface PlatformOwner {
+  id: string;
+  email: string;
+}
+
+export interface PlatformShopAdmin {
+  id: string;
+  businessId: string;
+  fullName: string;
+  email: string | null;
+  role: string;
+  isActive: boolean;
+}
+
+export interface PlatformShop {
+  id: string;
+  businessId: string;
+  businessName: string;
+  name: string;
+  address: string | null;
+  phone: string | null;
+  isActive: boolean;
+  createdAt: string;
+  admins: PlatformShopAdmin[];
 }

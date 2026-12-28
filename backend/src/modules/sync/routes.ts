@@ -264,11 +264,29 @@ syncRouter.post('/sync/push', async (request, response, next) => {
         continue;
       }
 
-      // Compute totals
+      // Validate shift belongs to this business and shop when supplied
+      if (sale.shiftId) {
+        const shiftCheck = await client.query(
+          'SELECT id FROM shifts WHERE id = $1 AND business_id = $2 AND shop_id = $3',
+          [sale.shiftId, auth.businessId, auth.shopId],
+        );
+        if (!shiftCheck.rowCount) {
+          saleResults.push({
+            clientId: sale.clientId,
+            serverId: '',
+            receiptNumber: '',
+            status: 'failed',
+            error: 'Shift does not belong to this shop.',
+          });
+          continue;
+        }
+      }
+
+      // Compute totals using server-authoritative catalog prices
       let calculatedSubtotalMinor = 0;
       const computedItems = sale.items.map((item) => {
         const prod = prodMap.get(item.productId)!;
-        const unitPriceMinor = item.unitPriceMinor ?? Number(prod.selling_price_minor);
+        const unitPriceMinor = auth.role === 'cashier' ? Number(prod.selling_price_minor) : (item.unitPriceMinor ?? Number(prod.selling_price_minor));
         const unitCostMinor = Number(prod.cost_price_minor);
         const lineTotalMinor = Math.round(unitPriceMinor * item.quantity) - item.discountMinor;
         calculatedSubtotalMinor += lineTotalMinor;

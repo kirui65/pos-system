@@ -108,10 +108,16 @@ export function InventoryView({
     try {
       setAdjusting(true);
       const qtyChange = Number(adjustQty) * (adjustType === 'waste' ? -1 : 1);
+      const apiType =
+        adjustType === 'waste'
+          ? 'damage'
+          : adjustType === 'count_adjust'
+          ? 'stocktake_correction'
+          : adjustType;
       await api.inventory.adjust({
         productId: adjustModal.id,
         quantityChange: qtyChange,
-        type: adjustType,
+        type: apiType,
         reason: adjustReason,
       });
       success(`Updated stock for ${adjustModal.name}`);

@@ -12,6 +12,7 @@ import { InventoryView } from './features/inventory/InventoryView';
 import { ShiftsView } from './features/shifts/ShiftsView';
 import { ReportsView } from './features/reports/ReportsView';
 import { SettingsView } from './features/settings/SettingsView';
+import { PlatformConsole } from './features/platform/PlatformConsole';
 
 import { Tab, User, Shop, Product, Shift, SaleRecord, StaffMember } from './types';
 import { api } from './services/api';
@@ -106,8 +107,13 @@ function DashboardInner() {
   // Target item for quick restock from overview
   const [targetAdjustProduct, setTargetAdjustProduct] = useState<Product | null>(null);
 
-  // Modals
-  const [authModalOpen, setAuthModalOpen] = useState(import.meta.env.PROD && !localStorage.getItem('pos_access_token'));
+  // Modals & platform console mode
+  const [platformMode, setPlatformMode] = useState(Boolean(localStorage.getItem('pos_platform_token')));
+  const [authModalOpen, setAuthModalOpen] = useState(
+    !localStorage.getItem('pos_platform_token') &&
+      import.meta.env.PROD &&
+      !localStorage.getItem('pos_access_token'),
+  );
   const [shopModalOpen, setShopModalOpen] = useState(false);
 
   // Load backend data
@@ -203,8 +209,26 @@ function DashboardInner() {
     setActiveTab('inventory');
   };
 
+  if (platformMode) {
+    return (
+      <PlatformConsole
+        onLogout={() => {
+          setPlatformMode(false);
+          setAuthModalOpen(true);
+        }}
+      />
+    );
+  }
   if (authModalOpen) {
-    return <AuthModal onSuccess={() => window.location.reload()} />;
+    return (
+      <AuthModal
+        onSuccess={() => window.location.reload()}
+        onPlatformSuccess={() => {
+          setAuthModalOpen(false);
+          setPlatformMode(true);
+        }}
+      />
+    );
   }
   if (!user || !currentShop) {
     return <main role="status">Opening your shop…</main>;
@@ -248,6 +272,7 @@ function DashboardInner() {
               sales={salesList}
               onRefresh={loadAllData}
               loading={loading}
+              canApproveReversals={['owner', 'manager'].includes(user.role.toLowerCase())}
             />
           )}
 
@@ -282,6 +307,11 @@ function DashboardInner() {
               staffList={staffList}
               onUpdateShop={(updated) => setCurrentShop(updated)}
               onStaffCreated={(member) => setStaffList((prev) => [...prev, member])}
+              onStaffStatusChanged={(staffId, isActive) =>
+                setStaffList((prev) =>
+                  prev.map((member) => (member.id === staffId ? { ...member, isActive } : member)),
+                )
+              }
               onOpenShopModal={() => setShopModalOpen(true)}
             />
           )}

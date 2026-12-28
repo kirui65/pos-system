@@ -21,11 +21,12 @@ import {
 
 interface AuthModalProps {
   onSuccess: (user: User) => void;
+  onPlatformSuccess?: () => void;
 }
 
-type AuthTab = 'password' | 'pin';
+type AuthTab = 'password' | 'pin' | 'platform';
 
-export function AuthModal({ onSuccess }: AuthModalProps) {
+export function AuthModal({ onSuccess, onPlatformSuccess }: AuthModalProps) {
   const { success } = useToast();
   const [authTab, setAuthTab] = useState<AuthTab>('password');
   const [email, setEmail] = useState(import.meta.env.DEV ? 'manager@demo.local' : '');
@@ -92,7 +93,7 @@ export function AuthModal({ onSuccess }: AuthModalProps) {
     e.preventDefault();
     setFormError(null);
 
-    if (authTab === 'password') {
+    if (authTab === 'password' || authTab === 'platform') {
       const trimmedEmail = email.trim();
       if (!trimmedEmail) {
         setFormError('Please enter your email address.');
@@ -119,6 +120,16 @@ export function AuthModal({ onSuccess }: AuthModalProps) {
 
     try {
       setLoading(true);
+      if (authTab === 'platform') {
+        const res = await api.platform.login(email.trim(), password);
+        localStorage.setItem('pos_platform_token', res.accessToken);
+        localStorage.removeItem('pos_access_token');
+        localStorage.removeItem('pos_refresh_token');
+        success(`Signed in to Platform Console (${res.admin.email})`);
+        onPlatformSuccess?.();
+        return;
+      }
+
       const res =
         authTab === 'password'
           ? await api.auth.login(email.trim(), password)
@@ -201,40 +212,44 @@ export function AuthModal({ onSuccess }: AuthModalProps) {
         <div className="auth-shell">
           <div className="auth-surface">
             <div className="auth-header">
-              <h2>Welcome back</h2>
+              <h2>{authTab === 'platform' ? 'Platform Console' : 'Welcome back'}</h2>
               <p>
-                {authTab === 'password'
+                {authTab === 'platform'
+                  ? 'Sign in as the platform owner to manage shops and admin passwords.'
+                  : authTab === 'password'
                   ? 'Sign in with your owner or manager account.'
                   : 'Select your cashier profile and enter your PIN.'}
               </p>
             </div>
 
-            <div className="auth-tabs" role="tablist" aria-label="Sign-in method">
-              <button
-                type="button"
-                role="tab"
-                id="auth-tab-password"
-                aria-selected={authTab === 'password'}
-                aria-controls="auth-panel-password"
-                className={`auth-tab ${authTab === 'password' ? 'active' : ''}`}
-                onClick={() => handleTabChange('password')}
-              >
-                <Mail size={15} aria-hidden="true" />
-                <span>Owner / Manager</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="auth-tab-pin"
-                aria-selected={authTab === 'pin'}
-                aria-controls="auth-panel-pin"
-                className={`auth-tab ${authTab === 'pin' ? 'active' : ''}`}
-                onClick={() => handleTabChange('pin')}
-              >
-                <KeyRound size={15} aria-hidden="true" />
-                <span>Cashier PIN</span>
-              </button>
-            </div>
+            {authTab !== 'platform' && (
+              <div className="auth-tabs" role="tablist" aria-label="Sign-in method">
+                <button
+                  type="button"
+                  role="tab"
+                  id="auth-tab-password"
+                  aria-selected={authTab === 'password'}
+                  aria-controls="auth-panel-password"
+                  className={`auth-tab ${authTab === 'password' ? 'active' : ''}`}
+                  onClick={() => handleTabChange('password')}
+                >
+                  <Mail size={15} aria-hidden="true" />
+                  <span>Owner / Manager</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="auth-tab-pin"
+                  aria-selected={authTab === 'pin'}
+                  aria-controls="auth-panel-pin"
+                  className={`auth-tab ${authTab === 'pin' ? 'active' : ''}`}
+                  onClick={() => handleTabChange('pin')}
+                >
+                  <KeyRound size={15} aria-hidden="true" />
+                  <span>Cashier PIN</span>
+                </button>
+              </div>
+            )}
 
             {formError && (
               <div className="auth-alert" role="alert">
@@ -247,11 +262,17 @@ export function AuthModal({ onSuccess }: AuthModalProps) {
               onSubmit={handleSignIn}
               noValidate
               className="auth-form"
-              role="tabpanel"
-              id={authTab === 'password' ? 'auth-panel-password' : 'auth-panel-pin'}
-              aria-labelledby={authTab === 'password' ? 'auth-tab-password' : 'auth-tab-pin'}
+              role={authTab === 'platform' ? undefined : 'tabpanel'}
+              id={authTab === 'pin' ? 'auth-panel-pin' : 'auth-panel-password'}
+              aria-labelledby={
+                authTab === 'platform'
+                  ? undefined
+                  : authTab === 'password'
+                  ? 'auth-tab-password'
+                  : 'auth-tab-pin'
+              }
             >
-              {authTab === 'password' ? (
+              {authTab !== 'pin' ? (
                 <>
                   <div className="auth-field">
                     <label htmlFor="auth-email">Email address</label>
@@ -402,7 +423,9 @@ export function AuthModal({ onSuccess }: AuthModalProps) {
                   </>
                 ) : (
                   <>
-                    <span>Sign in to dashboard</span>
+                    <span>
+                      {authTab === 'platform' ? 'Sign in to Platform Console' : 'Sign in to dashboard'}
+                    </span>
                     <ArrowRight size={17} aria-hidden="true" />
                   </>
                 )}
@@ -446,7 +469,47 @@ export function AuthModal({ onSuccess }: AuthModalProps) {
           </div>
 
           <p className="auth-support">
-            Need access? Contact your shop owner or manager.
+            {authTab === 'platform' ? (
+              <button
+                type="button"
+                onClick={() => handleTabChange('password')}
+                style={{
+                  border: 0,
+                  background: 'transparent',
+                  color: '#147c70',
+                  fontWeight: 700,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                }}
+              >
+                ← Back to shop sign-in
+              </button>
+            ) : (
+              <>
+                Need access? Contact your shop owner or manager.{' '}
+                {onPlatformSuccess && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmail('');
+                      setPassword('');
+                      handleTabChange('platform');
+                    }}
+                    style={{
+                      border: 0,
+                      background: 'transparent',
+                      color: '#147c70',
+                      fontWeight: 700,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    Platform owner sign-in
+                  </button>
+                )}
+              </>
+            )}
           </p>
         </div>
       </main>

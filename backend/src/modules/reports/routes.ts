@@ -1,9 +1,17 @@
 import { Router } from 'express';
 import { pool } from '../../db/pool';
 import { authenticate, authContext } from '../../middleware/authenticate';
+import { HttpError } from '../../utils/httpError';
 
 export const reportsRouter = Router();
 reportsRouter.use(authenticate);
+reportsRouter.use((_request, response, next) => {
+  const auth = authContext(response);
+  if (!['owner', 'manager'].includes(auth.role)) {
+    return next(new HttpError(403, 'FORBIDDEN', 'Only admins (owners or managers) can view reports.'));
+  }
+  next();
+});
 
 reportsRouter.get('/reports/summary', async (request, response, next) => {
   try {
@@ -28,7 +36,7 @@ reportsRouter.get('/reports/summary', async (request, response, next) => {
         COALESCE(SUM(CASE WHEN p.method = 'mobile_money' THEN p.amount_minor ELSE 0 END), 0) AS "mpesaTotalMinor"
       FROM sales s
       LEFT JOIN payments p ON p.sale_id = s.id
-      WHERE s.business_id = $1 AND s.shop_id = $2 AND s.deleted_at IS NULL AND ${dateFilter}
+      WHERE s.business_id = $1 AND s.shop_id = $2 AND s.status = 'completed' AND s.deleted_at IS NULL AND ${dateFilter}
     `;
 
     const profitQuery = `
@@ -36,7 +44,7 @@ reportsRouter.get('/reports/summary', async (request, response, next) => {
         COALESCE(SUM(si.line_total_minor - (si.quantity * si.unit_cost_minor)), 0)::bigint AS "estimatedProfitMinor"
       FROM sales s
       JOIN sale_items si ON si.sale_id = s.id
-      WHERE s.business_id = $1 AND s.shop_id = $2 AND s.deleted_at IS NULL AND ${dateFilter}
+      WHERE s.business_id = $1 AND s.shop_id = $2 AND s.status = 'completed' AND s.deleted_at IS NULL AND ${dateFilter}
     `;
 
     const [summaryRes, profitRes] = await Promise.all([
@@ -64,7 +72,7 @@ reportsRouter.get('/reports/top-products', async (_request, response, next) => {
          SUM(si.line_total_minor)::bigint AS "totalRevenueMinor"
        FROM sales s
        JOIN sale_items si ON si.sale_id = s.id
-       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.deleted_at IS NULL
+       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.status = 'completed' AND s.deleted_at IS NULL
        GROUP BY si.product_id, si.name_snapshot
        ORDER BY "quantitySold" DESC
        LIMIT 10`,
@@ -85,7 +93,7 @@ reportsRouter.get('/reports/daily-trend', async (_request, response, next) => {
          COUNT(s.id) AS "transactionsCount",
          COALESCE(SUM(s.total_minor), 0)::bigint AS "revenueMinor"
        FROM sales s
-       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.deleted_at IS NULL
+       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.status = 'completed' AND s.deleted_at IS NULL
          AND s.sold_at >= now() - interval '7 days'
        GROUP BY date_trunc('day', s.sold_at), to_char(s.sold_at, 'Dy')
        ORDER BY date_trunc('day', s.sold_at) ASC`,

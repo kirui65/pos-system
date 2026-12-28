@@ -29,6 +29,10 @@ const createSaleSchema = z.object({
   notes: z.string().max(500).optional(),
 });
 
+const reverseSaleSchema = z.object({
+  reason: z.string().trim().min(1, 'Provide a reason.').max(250).optional(),
+});
+
 export const salesRouter = Router();
 salesRouter.use(authenticate);
 
@@ -37,6 +41,12 @@ salesRouter.get('/sales', async (request, response, next) => {
     const auth = authContext(response);
     const limit = Math.min(Math.max(Number(request.query.limit) || 20, 1), 100);
     const offset = Math.max(Number(request.query.offset) || 0, 0);
+    const isCashier = auth.role === 'cashier';
+
+    const params: unknown[] = [auth.businessId, auth.shopId];
+    const cashierClause = isCashier ? `AND s.cashier_user_id = $${params.push(auth.userId)}` : '';
+    const limitIdx = params.push(limit);
+    const offsetIdx = params.push(offset);
 
     const result = await pool.query<{
       id: string;
@@ -72,15 +82,19 @@ salesRouter.get('/sales', async (request, response, next) => {
        FROM sales s
        JOIN users u ON u.id = s.cashier_user_id
        LEFT JOIN customers c ON c.id = s.customer_id
-       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.deleted_at IS NULL
+       WHERE s.business_id = $1 AND s.shop_id = $2 AND s.deleted_at IS NULL ${cashierClause}
        ORDER BY s.sold_at DESC
-       LIMIT $3 OFFSET $4`,
-      [auth.businessId, auth.shopId, limit, offset],
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      params,
     );
 
+    const countParams: unknown[] = [auth.businessId, auth.shopId];
+    const countCashierClause = isCashier ? `AND cashier_user_id = $${countParams.push(auth.userId)}` : '';
     const countResult = await pool.query<{ count: string }>(
-      'SELECT count(*)::text AS count FROM sales WHERE business_id = $1 AND shop_id = $2 AND deleted_at IS NULL',
-      [auth.businessId, auth.shopId],
+      `SELECT count(*)::text AS count
+       FROM sales
+       WHERE business_id = $1 AND shop_id = $2 AND deleted_at IS NULL ${countCashierClause}`,
+      countParams,
     );
 
     response.json({
@@ -95,6 +109,9 @@ salesRouter.get('/sales', async (request, response, next) => {
 salesRouter.get('/sales/:id', async (request, response, next) => {
   try {
     const auth = authContext(response);
+    const params: unknown[] = [request.params.id, auth.businessId, auth.shopId];
+    const cashierClause = auth.role === 'cashier' ? `AND s.cashier_user_id = $${params.push(auth.userId)}` : '';
+
     const saleResult = await pool.query(
       `SELECT
          s.id,
@@ -114,8 +131,8 @@ salesRouter.get('/sales/:id', async (request, response, next) => {
        JOIN users u ON u.id = s.cashier_user_id
        JOIN shops sh ON sh.id = s.shop_id
        LEFT JOIN customers c ON c.id = s.customer_id
-       WHERE s.id = $1 AND s.business_id = $2 AND s.deleted_at IS NULL`,
-      [request.params.id, auth.businessId],
+       WHERE s.id = $1 AND s.business_id = $2 AND s.shop_id = $3 AND s.deleted_at IS NULL ${cashierClause}`,
+      params,
     );
 
     const sale = saleResult.rows[0];
@@ -166,7 +183,29 @@ salesRouter.post('/sales', async (request, response, next) => {
 
     await client.query('BEGIN');
 
-    // 1. Fetch products info for price & cost snapshots and verification
+    // 0. Every seller (admin/owner or cashier) must have an open shift for this shop
+    const shiftQuery = input.shiftId
+      ? client.query<{ id: string }>(
+          `SELECT id
+           FROM shifts
+           WHERE id = $1 AND business_id = $2 AND shop_id = $3 AND user_id = $4 AND closed_at IS NULL`,
+          [input.shiftId, auth.businessId, auth.shopId, auth.userId],
+        )
+      : client.query<{ id: string }>(
+          `SELECT id
+           FROM shifts
+           WHERE business_id = $1 AND shop_id = $2 AND user_id = $3 AND closed_at IS NULL
+           ORDER BY opened_at DESC
+           LIMIT 1`,
+          [auth.businessId, auth.shopId, auth.userId],
+        );
+    const activeShiftResult = await shiftQuery;
+    const activeShift = activeShiftResult.rows[0];
+    if (!activeShift) {
+      throw new HttpError(400, 'SHIFT_REQUIRED', 'Open a shift with an opening float before recording a sale.');
+    }
+
+    // 1. Fetch products info for server-authoritative price & cost snapshots
     const productIds = input.items.map((item) => item.productId);
     const productsResult = await client.query<{
       id: string;
@@ -188,11 +227,11 @@ salesRouter.post('/sales', async (request, response, next) => {
       }
     }
 
-    // 2. Calculate item totals and sale subtotal
+    // 2. Calculate item totals and sale subtotal using authoritative catalog prices
     let calculatedSubtotalMinor = 0;
     const computedItems = input.items.map((item) => {
       const prod = productMap.get(item.productId)!;
-      const unitPriceMinor = item.unitPriceMinor ?? Number(prod.selling_price_minor);
+      const unitPriceMinor = Number(prod.selling_price_minor);
       const unitCostMinor = Number(prod.cost_price_minor);
       const lineTotalMinor = Math.round(unitPriceMinor * item.quantity) - item.discountMinor;
       calculatedSubtotalMinor += lineTotalMinor;
@@ -234,7 +273,7 @@ salesRouter.post('/sales', async (request, response, next) => {
         saleId,
         auth.businessId,
         auth.shopId,
-        input.shiftId ?? null,
+        activeShift.id,
         auth.userId,
         input.customerId ?? null,
         receiptNumber,
@@ -365,3 +404,134 @@ salesRouter.post('/sales', async (request, response, next) => {
     client.release();
   }
 });
+
+async function reverseSale(
+  targetStatus: 'voided' | 'refunded',
+  request: { params: { id: string }; body: unknown },
+  response: { locals: { auth?: ReturnType<typeof authContext> }; json: (body: unknown) => void },
+  next: (error?: unknown) => void,
+) {
+  let client;
+  try {
+    const auth = authContext(response);
+    if (!['owner', 'manager'].includes(auth.role)) {
+      throw new HttpError(403, 'FORBIDDEN', `Only admins (owners or managers) can approve ${targetStatus === 'voided' ? 'voids' : 'refunds'}.`);
+    }
+
+    const input = reverseSaleSchema.parse(request.body ?? {});
+    const saleId = z.string().uuid().parse(request.params.id);
+    client = await pool.connect();
+
+    await client.query('BEGIN');
+
+    const saleRes = await client.query<{
+      id: string;
+      receipt_number: string;
+      status: string;
+      total_minor: string;
+    }>(
+      `SELECT id, receipt_number, status, total_minor
+       FROM sales
+       WHERE id = $1 AND business_id = $2 AND shop_id = $3 AND deleted_at IS NULL
+       FOR UPDATE`,
+      [saleId, auth.businessId, auth.shopId],
+    );
+
+    const sale = saleRes.rows[0];
+    if (!sale) throw new HttpError(404, 'SALE_NOT_FOUND', 'Sale not found.');
+    if (sale.status !== 'completed') {
+      throw new HttpError(400, 'INVALID_SALE_STATUS', `Only completed sales can be ${targetStatus}.`);
+    }
+
+    const updatedRes = await client.query(
+      `UPDATE sales
+       SET status = $1, updated_at = now()
+       WHERE id = $2 AND business_id = $3 AND shop_id = $4
+       RETURNING id, receipt_number AS "receiptNumber", status, total_minor AS "totalMinor"`,
+      [targetStatus, sale.id, auth.businessId, auth.shopId],
+    );
+
+    const itemsRes = await client.query<{
+      product_id: string;
+      variant_id: string | null;
+      quantity: string;
+      unit_cost_minor: string;
+      track_stock: boolean;
+    }>(
+      `SELECT si.product_id, si.variant_id, si.quantity, si.unit_cost_minor, p.track_stock
+       FROM sale_items si
+       JOIN products p ON p.id = si.product_id
+       WHERE si.sale_id = $1 AND si.business_id = $2`,
+      [sale.id, auth.businessId],
+    );
+
+    for (const item of itemsRes.rows) {
+      if (!item.track_stock) continue;
+      const qty = Number(item.quantity);
+      const stockUpdate = await client.query(
+        `UPDATE stock_levels
+         SET quantity = quantity + $1, updated_at = now()
+         WHERE shop_id = $2 AND product_id = $3 AND (variant_id = $4 OR (variant_id IS NULL AND $4 IS NULL))`,
+        [qty, auth.shopId, item.product_id, item.variant_id],
+      );
+      if (!stockUpdate.rowCount) {
+        await client.query(
+          `INSERT INTO stock_levels(shop_id, product_id, variant_id, business_id, quantity)
+           VALUES($1, $2, $3, $4, $5)`,
+          [auth.shopId, item.product_id, item.variant_id, auth.businessId, qty],
+        );
+      }
+
+      await client.query(
+        `INSERT INTO stock_movements(
+           business_id, shop_id, product_id, variant_id,
+           type, quantity_change, unit_cost_minor, reason,
+           reference_type, reference_id, created_by_user_id
+         ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          auth.businessId,
+          auth.shopId,
+          item.product_id,
+          item.variant_id,
+          'return',
+          qty,
+          Number(item.unit_cost_minor),
+          input.reason ? `${targetStatus.toUpperCase()} ${sale.receipt_number}: ${input.reason}` : `${targetStatus.toUpperCase()} ${sale.receipt_number}`,
+          targetStatus === 'voided' ? 'void' : 'refund',
+          sale.id,
+          auth.userId,
+        ],
+      );
+    }
+
+    await client.query(
+      `INSERT INTO audit_logs(business_id, shop_id, user_id, action, entity_type, entity_id, old_value, new_value)
+       VALUES($1, $2, $3, $4, 'sale', $5, $6::jsonb, $7::jsonb)`,
+      [
+        auth.businessId,
+        auth.shopId,
+        auth.userId,
+        targetStatus === 'voided' ? 'sale.void' : 'sale.refund',
+        sale.id,
+        JSON.stringify({ status: sale.status, totalMinor: Number(sale.total_minor) }),
+        JSON.stringify({ status: targetStatus, reason: input.reason ?? null }),
+      ],
+    );
+
+    await client.query('COMMIT');
+    response.json({ sale: updatedRes.rows[0] });
+  } catch (error) {
+    if (client) await client.query('ROLLBACK');
+    next(error);
+  } finally {
+    client?.release();
+  }
+}
+
+salesRouter.post('/sales/:id/void', (request, response, next) =>
+  reverseSale('voided', request, response, next),
+);
+
+salesRouter.post('/sales/:id/refund', (request, response, next) =>
+  reverseSale('refunded', request, response, next),
+);

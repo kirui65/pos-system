@@ -7,6 +7,7 @@ import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
 import { healthRouter } from './modules/health/routes';
 import { authRouter } from './modules/auth/routes';
+import { platformRouter } from './modules/platform/routes';
 import { inventoryRouter } from './modules/inventory/routes';
 import { productsRouter } from './modules/products/routes';
 import { shopsRouter } from './modules/shops/routes';
@@ -27,6 +28,7 @@ app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((origin) => origin.trim()
 app.use(express.json());
 app.use(healthRouter);
 app.use(authRouter);
+app.use(platformRouter);
 app.use(shopsRouter);
 app.use(productsRouter);
 app.use(inventoryRouter);

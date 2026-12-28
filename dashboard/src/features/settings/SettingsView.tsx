@@ -13,6 +13,7 @@ interface SettingsViewProps {
   staffList: StaffMember[];
   onUpdateShop: (shop: Shop) => void;
   onStaffCreated: (member: StaffMember) => void;
+  onStaffStatusChanged: (staffId: string, isActive: boolean) => void;
   onOpenShopModal: () => void;
 }
 
@@ -38,6 +39,7 @@ export function SettingsView({
   staffList,
   onUpdateShop,
   onStaffCreated,
+  onStaffStatusChanged,
   onOpenShopModal,
 }: SettingsViewProps) {
   const { success, error } = useToast();
@@ -52,8 +54,24 @@ export function SettingsView({
   );
   const [saving, setSaving] = useState(false);
   const [createStaffOpen, setCreateStaffOpen] = useState(false);
+  const [togglingStaffId, setTogglingStaffId] = useState<string | null>(null);
 
   const isOwner = currentUser?.role?.toLowerCase() === 'owner';
+  const isManager = currentUser?.role?.toLowerCase() === 'manager';
+
+  const handleToggleStaffStatus = async (member: StaffMember) => {
+    try {
+      setTogglingStaffId(member.id);
+      const nextActive = !member.isActive;
+      await api.settings.setStaffStatus(member.id, nextActive);
+      onStaffStatusChanged(member.id, nextActive);
+      success(`${member.fullName} ${nextActive ? 'reactivated' : 'deactivated'}. Sales history is preserved.`);
+    } catch (err: unknown) {
+      error(err instanceof Error ? err.message : 'Could not update staff status.');
+    } finally {
+      setTogglingStaffId(null);
+    }
+  };
 
   const shopNamesById = useMemo(
     () => new Map(shops.map((shop) => [shop.id, shop.name])),
@@ -235,12 +253,17 @@ export function SettingsView({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
             {displayStaff.map((st) => {
               const roleMeta = getRoleMeta(st.role);
-              const isAllShops = st.role.toLowerCase() === 'owner' || st.role.toLowerCase() === 'manager';
+              const targetRole = st.role.toLowerCase();
+              const isAllShops = targetRole === 'owner' || targetRole === 'manager';
               const branchLabel = isAllShops
                 ? 'All branches'
                 : st.shopIds && st.shopIds.length > 0
                 ? st.shopIds.map((id) => shopNamesById.get(id)).filter(Boolean).join(', ')
                 : null;
+              const canToggleStatus =
+                st.id !== currentUser?.id &&
+                targetRole !== 'owner' &&
+                (isOwner || (isManager && targetRole === 'cashier'));
 
               return (
                 <div
@@ -251,21 +274,46 @@ export function SettingsView({
                     alignItems: 'center',
                     gap: 12,
                     padding: '12px 14px',
-                    background: '#f8fafc',
-                    border: '1px solid #edf2f5',
+                    background: st.isActive ? '#f8fafc' : '#fcf6f6',
+                    border: st.isActive ? '1px solid #edf2f5' : '1px solid #f4d9d7',
                     borderRadius: 8,
+                    opacity: st.isActive ? 1 : 0.82,
                   }}
                 >
                   <div style={{ minWidth: 0 }}>
-                    <strong style={{ fontSize: 13, color: '#13283b', display: 'block' }}>{st.fullName}</strong>
-                    <small style={{ fontSize: 11, color: '#7a8a97', display: 'block' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 13, color: '#13283b' }}>{st.fullName}</strong>
+                      {!st.isActive && <Badge variant="danger">INACTIVE</Badge>}
+                    </div>
+                    <small style={{ fontSize: 11, color: '#7a8a97', display: 'block', marginTop: 2 }}>
                       {st.email ? st.email : 'Security PIN Access'}
                       {branchLabel ? ` · ${branchLabel}` : ''}
                     </small>
                   </div>
-                  <Badge variant={roleMeta.variant} style={{ flexShrink: 0 }}>
-                    {roleMeta.label}
-                  </Badge>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    <Badge variant={roleMeta.variant}>
+                      {roleMeta.label}
+                    </Badge>
+                    {canToggleStatus && (
+                      <button
+                        type="button"
+                        disabled={togglingStaffId === st.id}
+                        onClick={() => handleToggleStaffStatus(st)}
+                        style={{
+                          border: st.isActive ? '1px solid #f3c1bd' : '1px solid #b9dfd5',
+                          background: '#ffffff',
+                          color: st.isActive ? '#b42318' : '#147c70',
+                          borderRadius: 6,
+                          padding: '4px 8px',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: togglingStaffId === st.id ? 'not-allowed' : 'pointer',
+                        }}
+                      >
+                        {st.isActive ? 'Deactivate' : 'Reactivate'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

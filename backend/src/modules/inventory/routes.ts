@@ -86,10 +86,14 @@ inventoryRouter.get('/inventory/movements', async (_request, response, next) => 
 });
 
 inventoryRouter.post('/inventory/adjust', async (request, response, next) => {
-  const client = await pool.connect();
+  let client;
   try {
     const auth = authContext(response);
+    if (!['owner', 'manager'].includes(auth.role)) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only admins (owners or managers) can adjust stock.');
+    }
     const input = adjustInventorySchema.parse(request.body);
+    client = await pool.connect();
 
     await client.query('BEGIN');
 
@@ -145,9 +149,9 @@ inventoryRouter.post('/inventory/adjust', async (request, response, next) => {
     await client.query('COMMIT');
     response.status(200).json({ productId: input.productId, newQuantity });
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (client) await client.query('ROLLBACK');
     next(error);
   } finally {
-    client.release();
+    client?.release();
   }
 });

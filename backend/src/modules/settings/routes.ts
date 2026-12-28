@@ -109,6 +109,9 @@ settingsRouter.patch('/settings/shop', async (request, response, next) => {
 settingsRouter.get('/staff', async (_request, response, next) => {
   try {
     const auth = authContext(response);
+    if (!['owner', 'manager'].includes(auth.role)) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only admins (owners or managers) can view staff accounts.');
+    }
     const result = await pool.query(
       `SELECT
          u.id,
@@ -260,4 +263,79 @@ settingsRouter.post('/staff', async (request, response, next) => {
       client.release();
     }
   } catch (error) { next(error); }
+});
+
+const updateStaffStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
+settingsRouter.patch('/staff/:id/status', async (request, response, next) => {
+  let client;
+  try {
+    const auth = authContext(response);
+    if (!['owner', 'manager'].includes(auth.role)) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only admins (owners or managers) can manage staff accounts.');
+    }
+
+    const staffId = z.string().uuid().parse(request.params.id);
+    const { isActive } = updateStaffStatusSchema.parse(request.body);
+
+    if (staffId === auth.userId && !isActive) {
+      throw new HttpError(400, 'CANNOT_DEACTIVATE_SELF', 'You cannot deactivate your own account.');
+    }
+
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    const targetRes = await client.query<{ id: string; role: string }>(
+      'SELECT id, role FROM users WHERE id = $1 AND business_id = $2 AND deleted_at IS NULL',
+      [staffId, auth.businessId],
+    );
+    const target = targetRes.rows[0];
+    if (!target) {
+      throw new HttpError(404, 'STAFF_NOT_FOUND', 'Staff account not found.');
+    }
+    if (target.role === 'owner') {
+      throw new HttpError(403, 'FORBIDDEN', 'Owner accounts cannot be deactivated here.');
+    }
+    if (auth.role === 'manager' && target.role !== 'cashier') {
+      throw new HttpError(403, 'FORBIDDEN', 'Managers can only deactivate or reactivate cashier accounts.');
+    }
+
+    const updatedRes = await client.query<{
+      id: string;
+      fullName: string;
+      email: string | null;
+      phone: string | null;
+      role: string;
+      isActive: boolean;
+    }>(
+      `UPDATE users
+       SET is_active = $1, updated_at = now()
+       WHERE id = $2 AND business_id = $3
+       RETURNING
+         id,
+         full_name AS "fullName",
+         email,
+         phone,
+         role,
+         is_active AS "isActive"`,
+      [isActive, staffId, auth.businessId],
+    );
+
+    if (!isActive) {
+      await client.query(
+        'UPDATE refresh_tokens SET revoked_at = now(), updated_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
+        [staffId],
+      );
+    }
+
+    await client.query('COMMIT');
+    response.json({ member: updatedRes.rows[0] });
+  } catch (error) {
+    if (client) await client.query('ROLLBACK');
+    next(error);
+  } finally {
+    client?.release();
+  }
 });

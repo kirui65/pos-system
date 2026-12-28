@@ -11,14 +11,17 @@ interface SalesViewProps {
   sales: SaleRecord[];
   onRefresh: () => void;
   loading: boolean;
+  canApproveReversals?: boolean;
 }
 
-export function SalesView({ sales, onRefresh, loading }: SalesViewProps) {
-  const { error } = useToast();
+export function SalesView({ sales, onRefresh, loading, canApproveReversals = false }: SalesViewProps) {
+  const { error, success } = useToast();
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState<'all' | 'cash' | 'mobile_money'>('all');
   const [selectedSale, setSelectedSale] = useState<SaleDetail | null>(null);
   const [loadingSale, setLoadingSale] = useState(false);
+  const [reversalReason, setReversalReason] = useState('');
+  const [reversing, setReversing] = useState(false);
 
   const filteredSales = useMemo(() => {
     return sales.filter((s) => {
@@ -41,6 +44,7 @@ export function SalesView({ sales, onRefresh, loading }: SalesViewProps) {
   const handleOpenSale = async (id: string) => {
     try {
       setLoadingSale(true);
+      setReversalReason('');
       const res = await api.sales.getById(id);
       setSelectedSale(res.sale);
     } catch (err: unknown) {
@@ -48,6 +52,26 @@ export function SalesView({ sales, onRefresh, loading }: SalesViewProps) {
       error(message);
     } finally {
       setLoadingSale(false);
+    }
+  };
+
+  const handleReverseSale = async (action: 'void' | 'refund') => {
+    if (!selectedSale) return;
+    try {
+      setReversing(true);
+      const reason = reversalReason.trim() || undefined;
+      const res =
+        action === 'void'
+          ? await api.sales.void(selectedSale.id, reason)
+          : await api.sales.refund(selectedSale.id, reason);
+      setSelectedSale((prev) => (prev ? { ...prev, status: res.sale.status } : prev));
+      setReversalReason('');
+      success(`Sale ${res.sale.receiptNumber} marked as ${res.sale.status}. Stock restored.`);
+      onRefresh();
+    } catch (err: unknown) {
+      error(err instanceof Error ? err.message : `Failed to ${action} sale.`);
+    } finally {
+      setReversing(false);
     }
   };
 
@@ -185,7 +209,14 @@ export function SalesView({ sales, onRefresh, loading }: SalesViewProps) {
               filteredSales.map((s) => (
                 <tr key={s.id} style={{ borderBottom: '1px solid #f0f3f6' }}>
                   <td style={{ padding: '14px 18px', fontWeight: 700, color: '#13283b', fontSize: 13 }}>
-                    {s.receiptNumber}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span>{s.receiptNumber}</span>
+                      {s.status && s.status !== 'completed' && (
+                        <Badge variant={s.status === 'voided' ? 'danger' : 'warning'}>
+                          {s.status.toUpperCase()}
+                        </Badge>
+                      )}
+                    </div>
                   </td>
                   <td style={{ padding: '14px 18px', color: '#667788', fontSize: 12 }}>
                     {formatDateTime(s.soldAt)}
@@ -326,6 +357,70 @@ export function SalesView({ sales, onRefresh, loading }: SalesViewProps) {
             >
               Print Receipt
             </button>
+
+            {canApproveReversals && selectedSale.status === 'completed' && (
+              <div style={{ borderTop: '1px solid #edf2f5', paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <input
+                  type="text"
+                  placeholder="Optional reason for void or refund…"
+                  value={reversalReason}
+                  onChange={(e) => setReversalReason(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '9px 12px',
+                    border: '1px solid #dce4e8',
+                    borderRadius: 7,
+                    fontSize: 12,
+                  }}
+                />
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    disabled={reversing}
+                    onClick={() => handleReverseSale('void')}
+                    style={{
+                      flex: 1,
+                      padding: '9px 12px',
+                      borderRadius: 7,
+                      border: '1px solid #f3c1bd',
+                      background: '#fff5f4',
+                      color: '#b42318',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: reversing ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    Void Sale
+                  </button>
+                  <button
+                    type="button"
+                    disabled={reversing}
+                    onClick={() => handleReverseSale('refund')}
+                    style={{
+                      flex: 1,
+                      padding: '9px 12px',
+                      borderRadius: 7,
+                      border: '1px solid #f5d293',
+                      background: '#fff8ec',
+                      color: '#9c5a00',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: reversing ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    Refund Sale
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {selectedSale.status && selectedSale.status !== 'completed' && (
+              <div style={{ textAlign: 'center' }}>
+                <Badge variant={selectedSale.status === 'voided' ? 'danger' : 'warning'}>
+                  SALE {selectedSale.status.toUpperCase()}
+                </Badge>
+              </div>
+            )}
           </div>
         </Modal>
       )}

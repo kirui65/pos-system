@@ -11,6 +11,8 @@ import {
   TopProductItem,
   StaffMember,
   CreateStaffPayload,
+  PlatformOwner,
+  PlatformShop,
   User,
 } from '../types';
 
@@ -45,6 +47,34 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
       errMessage = errData.error?.message || errData.message || errMessage;
     } catch {
       // ignore
+    }
+    throw new Error(errMessage);
+  }
+
+  return res.status === 204 ? undefined as T : res.json();
+}
+
+async function platformRequest<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  const token = localStorage.getItem('pos_platform_token');
+  const res = await fetch(`${API_BASE}${endpoint}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
+  });
+
+  if (!res.ok) {
+    let errMessage = `Request failed: ${res.statusText}`;
+    try {
+      const errData = await res.json();
+      errMessage = errData.error?.message || errData.message || errMessage;
+    } catch {
+      // ignore
+    }
+    if (res.status === 401) {
+      localStorage.removeItem('pos_platform_token');
     }
     throw new Error(errMessage);
   }
@@ -114,6 +144,16 @@ export const api = {
   sales: {
     list: (limit = 50) => request<{ sales: SaleRecord[] }>(`/sales?limit=${limit}`),
     getById: (id: string) => request<{ sale: SaleDetail }>(`/sales/${id}`),
+    void: (id: string, reason?: string) =>
+      request<{ sale: { id: string; receiptNumber: string; status: string; totalMinor: number } }>(`/sales/${id}/void`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
+    refund: (id: string, reason?: string) =>
+      request<{ sale: { id: string; receiptNumber: string; status: string; totalMinor: number } }>(`/sales/${id}/refund`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
   },
 
   // Shifts & Till
@@ -153,6 +193,45 @@ export const api = {
       request<{ member: StaffMember }>('/staff', {
         method: 'POST',
         body: JSON.stringify(data),
+      }),
+    setStaffStatus: (id: string, isActive: boolean) =>
+      request<{ member: StaffMember }>(`/staff/${id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive }),
+      }),
+  },
+
+  // Platform Owner (Super Admin) — uses isolated platform token
+  platform: {
+    login: async (email: string, password: string) => {
+      const res = await fetch(`${API_BASE}/platform/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      if (!res.ok) {
+        let msg = `Login failed: ${res.statusText}`;
+        try {
+          const data = await res.json();
+          msg = data.error?.message || data.message || msg;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      return res.json() as Promise<{ accessToken: string; admin: PlatformOwner }>;
+    },
+    me: () => platformRequest<{ admin: PlatformOwner }>('/platform/auth/me'),
+    shops: () => platformRequest<{ shops: PlatformShop[] }>('/platform/shops'),
+    setShopStatus: (shopId: string, isActive: boolean) =>
+      platformRequest<{ shop: { id: string; isActive: boolean; name: string } }>(`/platform/shops/${shopId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive }),
+      }),
+    resetAdminPassword: (adminId: string, password: string) =>
+      platformRequest<{ message: string }>(`/platform/admins/${adminId}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ password }),
       }),
   },
 
