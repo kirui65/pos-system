@@ -63,4 +63,14 @@ Run the migration reversibility check with `npm --workspace backend run migrate:
 
 ## Render deployment
 
-Push this repository to GitHub, create a Render Blueprint from `render.yaml`, and set the backend `CORS_ORIGINS` to the dashboard origin. Set the dashboard `VITE_API_BASE_URL` to the public API URL (for example, `https://pos-system-api.onrender.com`) so its browser requests target the deployed service. Render provisions the PostgreSQL service, supplies its connection string, and generates both JWT secrets. The service runs migrations before starting the compiled API. Do not set `DATABASE_SSL=false` in Render.
+The production Express service serves the compiled dashboard at `/` and the API on the same origin. Leave `VITE_API_BASE_URL` unset. Set `CORS_ORIGINS` only for separate web clients. The free web service in `render.yaml` uses an existing Supabase database. Deploys are manual.
+
+1. Use the Supabase session pooler on port 5432. Keep the administrator and application URLs separate. Set `DATABASE_URL` for the migration process to the administrator URL with `?sslmode=verify-full`. From the repository root run the following before deploying schema changes.
+
+   ```bash
+   NODE_EXTRA_CA_CERTS="$PWD/backend/certs/supabase-ca.crt" npm --workspace backend run migrate:up -- --schema pos --create-schema --reject-unauthorized
+   ```
+
+2. For a new installation, create a dedicated PostgreSQL login named `pos_app` with a unique password. Apply `backend/src/db/pos-access.sql` as the migration owner. Keep the `pos` schema private and provision the first owner, business and shop separately. Never run the demo seed on a hosted database.
+3. Set the Render service's `DATABASE_URL` to the session pooler URL for `pos_app.<project-ref>` without SSL query parameters. The backend verifies the pooler certificate with the Supabase root CA in `backend/certs`. Supply independent `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` values using Render secrets. The Blueprint can generate these for new installations.
+4. Run `npm ci --include=dev --workspace backend --workspace dashboard && npm run build`, then `npm --workspace backend run start` with the production environment. Check `/health` and sign in at `/`.

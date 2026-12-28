@@ -1,6 +1,7 @@
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
+import { resolve } from 'node:path';
 import { env } from './config/env';
 import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
@@ -19,6 +20,9 @@ import { syncRouter } from './modules/sync/routes';
 export const app = express();
 app.use(requestLogger);
 app.use(helmet());
+if (env.NODE_ENV === 'production') {
+  app.use(express.static(resolve(__dirname, '../../dashboard/dist')));
+}
 app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((origin) => origin.trim()) }));
 app.use(express.json());
 app.use(healthRouter);

@@ -1,24 +1,29 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { User } from '../../types';
 import { api } from '../../services/api';
 import { useToast } from '../ui/Toast';
 
 interface AuthModalProps {
-  isOpen: boolean;
   onSuccess: (user: User) => void;
-  onClose: () => void;
 }
 
-export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
+export function AuthModal({ onSuccess }: AuthModalProps) {
   const { error, success } = useToast();
   const [authTab, setAuthTab] = useState<'password' | 'pin'>('password');
-  const [email, setEmail] = useState('manager@demo.local');
-  const [password, setPassword] = useState('DemoPass123!');
-  const [pin, setPin] = useState('1234');
-  const [selectedCashierId, setSelectedCashierId] = useState('c-1');
+  const [email, setEmail] = useState(import.meta.env.DEV ? 'manager@demo.local' : '');
+  const [password, setPassword] = useState(import.meta.env.DEV ? 'DemoPass123!' : '');
+  const [pin, setPin] = useState(import.meta.env.DEV ? '1234' : '');
+  const [selectedCashierId, setSelectedCashierId] = useState('');
+  const [cashiers, setCashiers] = useState<Array<{ id: string; fullName: string }>>([]);
   const [loading, setLoading] = useState(false);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (authTab !== 'pin') return;
+    api.auth.cashiers().then(({ cashiers }) => {
+      setCashiers(cashiers);
+      setSelectedCashierId(cashiers[0]?.id ?? '');
+    }).catch(() => error('Could not load the list of cashiers.'));
+  }, [authTab]);
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,7 +41,6 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
         localStorage.setItem('pos_refresh_token', res.refreshToken);
         success(`Signed in as ${res.user.fullName} (${(res.user.role || 'manager').toUpperCase()})`);
         onSuccess(res.user);
-        onClose();
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Authentication failed';
@@ -49,7 +53,6 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
   return (
     <div
       className="overlay"
-      onClick={onClose}
       style={{
         position: 'fixed',
         inset: 0,
@@ -76,7 +79,7 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
             pesa<span style={{ color: '#147c70' }}>POS</span> Sign In
           </h2>
           <p style={{ margin: 0, fontSize: 12, color: '#778899' }}>
-            Choose manager credentials or cashier PIN
+            Sign in with your email or cashier PIN
           </p>
         </div>
 
@@ -97,7 +100,7 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
               borderBottom: authTab === 'password' ? '2px solid #147c70' : '2px solid transparent',
             }}
           >
-            Manager Email
+            Owner or Manager
           </button>
           <button
             type="button"
@@ -127,6 +130,7 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
                 <input
                   required
                   type="email"
+                  autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   style={{ width: '100%', marginTop: 6, padding: '10px 12px', border: '1px solid #dce4e8', borderRadius: 7, fontSize: 13 }}
@@ -139,6 +143,7 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
                   required
                   type="password"
                   value={password}
+                  autoComplete="current-password"
                   onChange={(e) => setPassword(e.target.value)}
                   style={{ width: '100%', marginTop: 6, padding: '10px 12px', border: '1px solid #dce4e8', borderRadius: 7, fontSize: 13 }}
                 />
@@ -150,11 +155,12 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
                 Select Cashier Account
                 <select
                   value={selectedCashierId}
+                  required
                   onChange={(e) => setSelectedCashierId(e.target.value)}
                   style={{ width: '100%', marginTop: 6, padding: '10px 12px', border: '1px solid #dce4e8', borderRadius: 7, fontSize: 13 }}
                 >
-                  <option value="c-1">Cashier One</option>
-                  <option value="c-2">Cashier Two</option>
+                  {!cashiers.length && <option value="">No cashiers available</option>}
+                  {cashiers.map((cashier) => <option key={cashier.id} value={cashier.id}>{cashier.fullName}</option>)}
                 </select>
               </label>
 
@@ -173,7 +179,7 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
             </>
           )}
 
-          <div style={{ marginTop: 4 }}>
+          {import.meta.env.DEV && <div style={{ marginTop: 4 }}>
             <span style={{ fontSize: 11, color: '#778899', display: 'block', marginBottom: 6 }}>
               Quick demo account:
             </span>
@@ -216,7 +222,7 @@ export function AuthModal({ isOpen, onSuccess, onClose }: AuthModalProps) {
                 Cashier PIN: 1234
               </span>
             </div>
-          </div>
+          </div>}
 
           <button
             type="submit"

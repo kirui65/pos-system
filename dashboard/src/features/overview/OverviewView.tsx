@@ -32,7 +32,10 @@ export function OverviewView({
   const { error } = useToast();
   const [range, setRange] = useState<'today' | 'week' | 'month' | 'all'>('today');
   const [loading, setLoading] = useState(false);
-  const [summary, setSummary] = useState<DashboardSummary>({
+  const [summary, setSummary] = useState<DashboardSummary>(import.meta.env.PROD ? {
+    totalRevenueMinor: 0, salesCount: 0, averageTicketMinor: 0, cashTotalMinor: 0,
+    mpesaTotalMinor: 0, estimatedProfitMinor: 0, range: 'today',
+  } : {
     totalRevenueMinor: 4060000,
     salesCount: 18,
     averageTicketMinor: 225500,
@@ -41,7 +44,7 @@ export function OverviewView({
     estimatedProfitMinor: 1140000,
     range: 'today',
   });
-  const [trend, setTrend] = useState<DailyTrendPoint[]>([
+  const [trend, setTrend] = useState<DailyTrendPoint[]>(import.meta.env.PROD ? [] : [
     { day: '2026-10-10', dayOfWeek: 'Sat', transactionsCount: 12, revenueMinor: 2800000 },
     { day: '2026-10-11', dayOfWeek: 'Sun', transactionsCount: 15, revenueMinor: 3450000 },
     { day: '2026-10-12', dayOfWeek: 'Mon', transactionsCount: 18, revenueMinor: 4120000 },
@@ -50,7 +53,7 @@ export function OverviewView({
     { day: '2026-10-15', dayOfWeek: 'Thu', transactionsCount: 25, revenueMinor: 5600000 },
     { day: '2026-10-16', dayOfWeek: 'Today', transactionsCount: 18, revenueMinor: 4060000 },
   ]);
-  const [topProducts, setTopProducts] = useState<TopProductItem[]>([
+  const [topProducts, setTopProducts] = useState<TopProductItem[]>(import.meta.env.PROD ? [] : [
     { name: 'Milk 500ml', quantitySold: 42, totalRevenueMinor: 378000 },
     { name: 'Bread Loaf', quantitySold: 35, totalRevenueMinor: 245000 },
     { name: 'Sugar 1kg', quantitySold: 28, totalRevenueMinor: 462000 },
@@ -70,10 +73,10 @@ export function OverviewView({
       if (summaryRes.status === 'fulfilled' && summaryRes.value?.summary) {
         setSummary(summaryRes.value.summary);
       }
-      if (trendRes.status === 'fulfilled' && trendRes.value?.trend?.length) {
+      if (trendRes.status === 'fulfilled' && trendRes.value?.trend) {
         setTrend(trendRes.value.trend);
       }
-      if (topRes.status === 'fulfilled' && topRes.value?.topProducts?.length) {
+      if (topRes.status === 'fulfilled' && topRes.value?.topProducts) {
         setTopProducts(topRes.value.topProducts);
       }
     } catch (err: unknown) {
@@ -88,9 +91,9 @@ export function OverviewView({
     loadData();
   }, [range]);
 
-  const totalPayment = (summary.cashTotalMinor || 0) + (summary.mpesaTotalMinor || 0);
-  const mpesaPct = totalPayment > 0 ? Math.round((summary.mpesaTotalMinor / totalPayment) * 100) : 40;
-  const cashPct = 100 - mpesaPct;
+  const totalPayment = Number(summary.cashTotalMinor) + Number(summary.mpesaTotalMinor);
+  const mpesaPct = totalPayment > 0 ? Math.round((summary.mpesaTotalMinor / totalPayment) * 100) : 0;
+  const cashPct = totalPayment > 0 ? 100 - mpesaPct : 0;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24, padding: '0 36px 36px' }}>
@@ -144,14 +147,12 @@ export function OverviewView({
           detail={`${summary.salesCount} orders recorded`}
           icon={<DollarSign size={20} />}
           highlight
-          trend={{ value: '14.2%', positive: true }}
         />
         <StatCard
           label="Estimated Gross Profit"
           value={formatKES(summary.estimatedProfitMinor)}
-          detail={`${summary.totalRevenueMinor ? Math.round((summary.estimatedProfitMinor / summary.totalRevenueMinor) * 100) : 28}% gross margin`}
+          detail={`${Number(summary.totalRevenueMinor) ? Math.round((summary.estimatedProfitMinor / summary.totalRevenueMinor) * 100) : 0}% gross margin`}
           icon={<TrendingUp size={20} />}
-          trend={{ value: '8.4%', positive: true }}
         />
         <StatCard
           label="Orders Count"
@@ -328,6 +329,7 @@ export function OverviewView({
           <p style={{ margin: '2px 0 16px', fontSize: 12, color: '#7a8a97' }}>Highest sales volume by units</p>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {!topProducts.length && <span>No products sold yet.</span>}
             {topProducts.map((tp, idx) => (
               <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

@@ -68,6 +68,11 @@ export function InventoryView({
       const res = await api.inventory.movements();
       if (res.movements) setMovements(res.movements);
     } catch {
+      if (import.meta.env.PROD) {
+        setMovements([]);
+        error('Could not load stock movements.');
+        return;
+      }
       // Fallback demo movements
       setMovements([
         { id: 'sm-1', productName: 'Milk 500ml', type: 'receive', quantityChange: 50, unitCostMinor: 7000, reason: 'Supplier delivery', createdAt: new Date(Date.now() - 3600000).toISOString(), userName: 'Demo Manager' },
@@ -92,7 +97,7 @@ export function InventoryView({
         (p.sku && p.sku.toLowerCase().includes(search.toLowerCase())) ||
         (p.barcode && p.barcode.toLowerCase().includes(search.toLowerCase()));
 
-      const matchLowStock = lowStockOnly ? p.stockQuantity <= p.reorderLevel : true;
+      const matchLowStock = lowStockOnly ? Number(p.stockQuantity) <= Number(p.reorderLevel) : true;
       return matchSearch && matchLowStock;
     });
   }, [products, search, lowStockOnly]);
@@ -341,7 +346,7 @@ export function InventoryView({
                   </tr>
                 ) : (
                   filteredProducts.map((p) => {
-                    const isLow = p.stockQuantity <= p.reorderLevel;
+                    const isLow = Number(p.stockQuantity) <= Number(p.reorderLevel);
                     const margin = calculateMargin(p.costPriceMinor, p.sellingPriceMinor);
                     return (
                       <tr key={p.id} style={{ borderBottom: '1px solid #f0f3f6' }}>

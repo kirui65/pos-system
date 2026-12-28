@@ -1,24 +1,25 @@
 services:
   - type: web
-    name: pos-system-api
+    name: pesapos-kirui
     runtime: node
-    buildCommand: npm ci && npm --workspace backend run build
-    startCommand: npm --workspace backend run migrate:up && npm --workspace backend run start
+    plan: free
+    region: frankfurt
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --include=dev --workspace backend --workspace dashboard && npm run build
+    startCommand: npm --workspace backend run start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: '24'
       - key: DATABASE_URL
-        fromDatabase: { name: pos-system-db, property: connectionString }
+        sync: false
       - key: DATABASE_SSL
         value: 'true'
+      - key: DATABASE_CA_FILE
+        value: certs/supabase-ca.crt
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET
         generateValue: true
-      - key: CORS_ORIGINS
-        sync: false
-databases:
-  - name: pos-system-db
-    databaseName: pos_system
-    user: pos_system

@@ -7,8 +7,9 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   JWT_ACCESS_SECRET: z.string().min(16),
   JWT_REFRESH_SECRET: z.string().min(16),
-  CORS_ORIGINS: z.string().default('http://localhost:5173'),
+  CORS_ORIGINS: z.string().default(process.env.RENDER_EXTERNAL_URL || 'http://localhost:5173'),
   DATABASE_SSL: z.enum(['true', 'false']).optional(),
+  DATABASE_CA_FILE: z.string().min(1).optional(),
 });
 
 const parsed = schema.safeParse(process.env);

@@ -13,7 +13,7 @@ import {
   User,
 } from '../types';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:3000' : '');
 
 function getHeaders(): HeadersInit {
   const token = localStorage.getItem('pos_access_token');
@@ -33,22 +33,31 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   });
 
   if (!res.ok) {
+    if (res.status === 401 && !['/auth/login', '/auth/pin-login'].includes(endpoint) && localStorage.getItem('pos_access_token')) {
+      localStorage.removeItem('pos_access_token');
+      localStorage.removeItem('pos_refresh_token');
+      window.location.reload();
+    }
     let errMessage = `Request failed: ${res.statusText}`;
     try {
       const errData = await res.json();
-      if (errData.message) errMessage = errData.message;
+      errMessage = errData.error?.message || errData.message || errMessage;
     } catch {
       // ignore
     }
     throw new Error(errMessage);
   }
 
-  return res.json();
+  return res.status === 204 ? undefined as T : res.json();
 }
 
 export const api = {
   // Auth
   auth: {
+    logout: (refreshToken: string) => request<void>('/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({ refreshToken }),
+    }),
     me: () => request<{ user: User; businessId: string; shopId: string }>('/auth/me'),
     cashiers: () => request<{ cashiers: Array<{ id: string; fullName: string; role: string }> }>('/auth/cashiers'),
     login: (email: string, password: string) =>

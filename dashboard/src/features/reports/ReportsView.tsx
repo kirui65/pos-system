@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StatCard } from '../../components/ui/StatCard';
 import {
   TrendingUp,
@@ -7,13 +7,56 @@ import {
   Store,
 } from '../../components/ui/Icon';
 import { formatKES, exportToCSV } from '../../utils/formatters';
-import { Shop } from '../../types';
+import { DailyTrendPoint, Shop } from '../../types';
+import { api } from '../../services/api';
 
 interface ReportsViewProps {
   shops: Shop[];
+  currentShop: Shop;
 }
 
-export function ReportsView({ shops }: ReportsViewProps) {
+export function ReportsView(props: ReportsViewProps) {
+  return import.meta.env.DEV ? <PreviewReports {...props} /> : <ShopReport shop={props.currentShop} />;
+}
+
+function ShopReport({ shop }: { shop: Shop }) {
+  const [days, setDays] = useState<DailyTrendPoint[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    api.reports.dailyTrend().then(({ trend }) => setDays(trend)).catch(() => setFailed(true));
+  }, [shop.id]);
+
+  return (
+    <div style={{ padding: '0 36px 36px' }}>
+      <section className="heading" style={{ paddingInline: 0 }}>
+        <div>
+          <em>{shop.name}</em>
+          <h1>Daily sales</h1>
+          <span>Sales activity over the past seven days</span>
+        </div>
+        <button className="primary" disabled={!days?.length} onClick={() => exportToCSV(
+          'daily-sales', ['Day', 'Orders', 'Revenue (KES)'],
+          (days ?? []).map((day) => [day.day, day.transactionsCount, (day.revenueMinor / 100).toFixed(2)]),
+        )}>Export CSV</button>
+      </section>
+      <div className="panel" style={{ padding: 22 }}>
+        {failed ? <p role="alert">Unable to load the report.</p> : !days ? <p>Loading sales…</p> : !days.length ? (
+          <p>No sales recorded during this period.</p>
+        ) : (
+          <table>
+            <thead><tr><th>Day</th><th>Orders</th><th>Revenue</th></tr></thead>
+            <tbody>{days.map((day) => (
+              <tr key={day.day}><td>{day.day}</td><td>{day.transactionsCount}</td><td>{formatKES(day.revenueMinor)}</td></tr>
+            ))}</tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PreviewReports({ shops }: ReportsViewProps) {
   const [period, setPeriod] = useState<'this_month' | 'last_month' | 'quarter'>('this_month');
 
   // Simulated multi-branch comparative analytics

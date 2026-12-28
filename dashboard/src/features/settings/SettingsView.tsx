@@ -19,14 +19,14 @@ export function SettingsView({
   onOpenShopModal,
 }: SettingsViewProps) {
   const { success, error } = useToast();
-  const [name, setName] = useState(currentShop?.name || 'Demo CBD Shop');
-  const [address, setAddress] = useState(currentShop?.address || 'Nairobi, Kenya');
-  const [phone, setPhone] = useState(currentShop?.phone || '+254 700 000 000');
+  const [name, setName] = useState(currentShop?.name ?? '');
+  const [address, setAddress] = useState(currentShop?.address ?? '');
+  const [phone, setPhone] = useState(currentShop?.phone ?? '');
   const [receiptFooter, setReceiptFooter] = useState(
-    currentShop?.receiptFooter || 'Thank you for shopping with us! Returns accepted within 7 days.'
+    currentShop?.receiptFooter ?? ''
   );
   const [taxRatePct, setTaxRatePct] = useState(
-    ((currentShop?.taxRateBps || 1600) / 100).toString()
+    ((currentShop?.taxRateBps ?? 0) / 100).toString()
   );
   const [saving, setSaving] = useState(false);
 
@@ -58,7 +58,7 @@ export function SettingsView({
     { id: '3', fullName: 'Cashier Two', role: 'cashier', email: null, phone: '+254 722 222 222', isActive: true },
   ];
 
-  const displayStaff = staffList.length ? staffList : defaultStaff;
+  const displayStaff = import.meta.env.DEV && !staffList.length ? defaultStaff : staffList;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24, padding: '0 36px 36px' }}>

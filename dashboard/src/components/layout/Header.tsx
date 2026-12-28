@@ -28,7 +28,7 @@ export function Header({
           ☰
         </button>
         <span style={{ fontSize: 13, color: '#556677' }}>
-          Branch: <strong onClick={onOpenShopModal} style={{ color: '#147c70', cursor: 'pointer', textDecoration: 'underline' }}>{currentShop?.name || 'Demo CBD Shop'}</strong>
+          Branch: <strong onClick={onOpenShopModal} style={{ color: '#147c70', cursor: 'pointer', textDecoration: 'underline' }}>{currentShop?.name || 'Select shop'}</strong>
         </span>
         <i>|</i>
         <span style={{ fontSize: 12, color: '#8898a6' }}>{currentDate}</span>

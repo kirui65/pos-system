@@ -39,7 +39,7 @@ export function ShiftsView({
   // Calculations for close shift
   const openingMinor = currentShift ? currentShift.openingFloatMinor : 0;
   const cashSalesMinor = currentShift ? currentShift.cashSalesMinor || 0 : 0;
-  const expectedTotalMinor = openingMinor + cashSalesMinor;
+  const expectedTotalMinor = Number(openingMinor) + Number(cashSalesMinor);
   const countedMinor = countedCash ? Math.round(Number(countedCash) * 100) : null;
   const varianceMinor = countedMinor !== null ? countedMinor - expectedTotalMinor : null;
 
@@ -106,7 +106,7 @@ export function ShiftsView({
         <div style={{ display: 'flex', gap: 10 }}>
           {currentShift ? (
             <>
-              <button
+              {import.meta.env.DEV && <button
                 onClick={() => setPayoutModal(true)}
                 style={{
                   display: 'flex',
@@ -124,7 +124,7 @@ export function ShiftsView({
               >
                 <ArrowRightLeft size={14} />
                 Cash Drop / Payout
-              </button>
+              </button>}
               <button
                 className="primary"
                 onClick={() => {
@@ -194,7 +194,7 @@ export function ShiftsView({
               </div>
               <p style={{ margin: '4px 0 0', fontSize: 12, color: '#667788' }}>
                 Opened {formatRelativeTime(currentShift.openedAt)} by{' '}
-                <strong>{currentShift.cashierName || 'Demo Manager'}</strong>
+                <strong>{currentShift.cashierName || 'Unknown'}</strong>
               </p>
             </div>
             <div style={{ textAlign: 'right' }}>
@@ -303,7 +303,7 @@ export function ShiftsView({
                       <small style={{ color: '#8898a6' }}>Closed: {s.closedAt ? formatDateTime(s.closedAt) : 'Open'}</small>
                     </td>
                     <td style={{ padding: '12px 18px', fontSize: 12, color: '#334455' }}>
-                      {s.cashierName || 'Demo Manager'}
+                      {s.cashierName || 'Unknown'}
                     </td>
                     <td style={{ padding: '12px 18px', textAlign: 'right', fontSize: 12, color: '#657788' }}>
                       {formatKES(s.openingFloatMinor)}
@@ -468,7 +468,7 @@ export function ShiftsView({
       )}
 
       {/* Modal: Cash Drop / Payout */}
-      {payoutModal && (
+      {import.meta.env.DEV && payoutModal && (
         <Modal
           isOpen={payoutModal}
           onClose={() => setPayoutModal(false)}

@@ -56,7 +56,7 @@ export function Sidebar({
       >
         <Store size={18} color="#61d6b5" />
         <div>
-          <strong>{currentShop?.name || 'Demo CBD Shop'}</strong>
+          <strong>{currentShop?.name || 'Select shop'}</strong>
           <small>Tap to switch location</small>
         </div>
       </div>
@@ -98,7 +98,7 @@ export function Sidebar({
         <b>{user?.fullName?.charAt(0) || 'M'}</b>
         <div style={{ flex: 1, minWidth: 0 }}>
           <strong style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {user?.fullName || 'Demo Manager'}
+            {user?.fullName || 'User'}
           </strong>
           <small style={{ color: '#65d6b5', fontWeight: 700 }}>
             {(user?.role || 'MANAGER').toUpperCase()}

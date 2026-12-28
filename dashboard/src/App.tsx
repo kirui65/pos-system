@@ -86,20 +86,20 @@ function DashboardInner() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // User & Shop state
-  const [user, setUser] = useState<User | null>({
+  const [user, setUser] = useState<User | null>(import.meta.env.PROD ? null : {
     id: 'u-manager',
     fullName: 'Demo Manager',
     email: 'manager@demo.local',
     role: 'manager',
   });
-  const [shops, setShops] = useState<Shop[]>(initialShops);
-  const [currentShop, setCurrentShop] = useState<Shop | null>(initialShops[0]);
+  const [shops, setShops] = useState<Shop[]>(import.meta.env.PROD ? [] : initialShops);
+  const [currentShop, setCurrentShop] = useState<Shop | null>(import.meta.env.PROD ? null : initialShops[0]);
 
   // Business state
-  const [products, setProducts] = useState<Product[]>(initialProducts);
-  const [currentShift, setCurrentShift] = useState<Shift | null>(initialShift);
-  const [shiftsHistory, setShiftsHistory] = useState<Shift[]>(initialShiftsHistory);
-  const [salesList, setSalesList] = useState<SaleRecord[]>(initialSales);
+  const [products, setProducts] = useState<Product[]>(import.meta.env.PROD ? [] : initialProducts);
+  const [currentShift, setCurrentShift] = useState<Shift | null>(import.meta.env.PROD ? null : initialShift);
+  const [shiftsHistory, setShiftsHistory] = useState<Shift[]>(import.meta.env.PROD ? [] : initialShiftsHistory);
+  const [salesList, setSalesList] = useState<SaleRecord[]>(import.meta.env.PROD ? [] : initialSales);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -107,7 +107,7 @@ function DashboardInner() {
   const [targetAdjustProduct, setTargetAdjustProduct] = useState<Product | null>(null);
 
   // Modals
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(import.meta.env.PROD && !localStorage.getItem('pos_access_token'));
   const [shopModalOpen, setShopModalOpen] = useState(false);
 
   // Load backend data
@@ -128,67 +128,87 @@ function DashboardInner() {
           api.settings.staff(),
         ]);
 
-      if (userRes.status === 'fulfilled' && userRes.value?.user) {
+      if (userRes.status === 'rejected' || shopsRes.status === 'rejected') {
+        error('Unable to load your account. Please sign in again.');
+        setAuthModalOpen(true);
+        return;
+      }
+      if (userRes.value?.user) {
         setUser(userRes.value.user);
       }
-      if (shopsRes.status === 'fulfilled' && shopsRes.value?.shops?.length) {
-        setShops(shopsRes.value.shops);
-        if (!currentShop) setCurrentShop(shopsRes.value.shops[0]);
+      const active = shopsRes.value.shops.find((shop) => shop.id === userRes.value.shopId);
+      if (!active) {
+        error('No active shop is available for this account.');
+        setAuthModalOpen(true);
+        return;
       }
-      if (prodRes.status === 'fulfilled' && prodRes.value?.products?.length) {
+      setShops(shopsRes.value.shops);
+      setCurrentShop(active);
+      if (prodRes.status === 'fulfilled' && prodRes.value?.products) {
         setProducts(prodRes.value.products);
       }
       if (shiftRes.status === 'fulfilled') {
         setCurrentShift(shiftRes.value.shift);
       }
-      if (shiftsListRes.status === 'fulfilled' && shiftsListRes.value?.shifts?.length) {
+      if (shiftsListRes.status === 'fulfilled' && shiftsListRes.value?.shifts) {
         setShiftsHistory(shiftsListRes.value.shifts);
       }
-      if (salesRes.status === 'fulfilled' && salesRes.value?.sales?.length) {
+      if (salesRes.status === 'fulfilled' && salesRes.value?.sales) {
         setSalesList(salesRes.value.sales);
       }
-      if (staffRes.status === 'fulfilled' && staffRes.value?.staff?.length) {
+      if (staffRes.status === 'fulfilled' && staffRes.value?.staff) {
         setStaffList(staffRes.value.staff);
       }
     } catch {
-      // Fallback data remains active
+      error('Could not load the dashboard.');
     } finally {
       setLoading(false);
     }
-  }, [currentShop]);
+  }, []);
 
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
 
   const lowStockItems = useMemo(() => {
-    return products.filter((p) => p.stockQuantity <= p.reorderLevel);
+    return products.filter((p) => Number(p.stockQuantity) <= Number(p.reorderLevel));
   }, [products]);
 
   const handleSwitchShop = async (shopId: string) => {
     try {
       const target = shops.find((s) => s.id === shopId);
       if (target) {
-        setCurrentShop(target);
-        info(`Switched active context to ${target.name}`);
-        await api.auth.switchShop(shopId);
-        loadAllData();
+        const session = await api.auth.switchShop(shopId);
+        localStorage.setItem('pos_access_token', session.accessToken);
+        localStorage.setItem('pos_refresh_token', session.refreshToken);
+        info(`Switched to ${target.name}`);
+        window.location.reload();
       }
     } catch {
-      // Offline fallback still switches context
+      error('Unable to switch shops.');
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const refreshToken = localStorage.getItem('pos_refresh_token');
+    const logout = refreshToken ? api.auth.logout(refreshToken) : Promise.resolve();
     localStorage.removeItem('pos_access_token');
     localStorage.removeItem('pos_refresh_token');
     setAuthModalOpen(true);
+    await logout.catch(() => error('Signed out locally. The server could not be reached.'));
   };
 
   const handleQuickAdjustFromOverview = (product: Product) => {
     setTargetAdjustProduct(product);
     setActiveTab('inventory');
   };
+
+  if (authModalOpen) {
+    return <AuthModal onSuccess={() => window.location.reload()} />;
+  }
+  if (!user || !currentShop) {
+    return <main role="status">Opening your shop…</main>;
+  }
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', background: '#f7f9fb' }}>
@@ -251,7 +271,7 @@ function DashboardInner() {
           )}
 
           {activeTab === 'reports' && (
-            <ReportsView shops={shops} />
+            <ReportsView shops={shops} currentShop={currentShop} />
           )}
 
           {activeTab === 'settings' && (
@@ -266,15 +286,6 @@ function DashboardInner() {
       </main>
 
       {/* Modals */}
-      <AuthModal
-        isOpen={authModalOpen}
-        onSuccess={(u) => {
-          setUser(u);
-          loadAllData();
-        }}
-        onClose={() => setAuthModalOpen(false)}
-      />
-
       <ShopModal
         isOpen={shopModalOpen}
         shops={shops}
